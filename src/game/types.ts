@@ -35,6 +35,47 @@ export type BiomeType =
 import type { WeaponLoadout } from './customization';
 import type { InventorySnapshot } from './inventory';
 import type { ActiveAbilitiesHudSnapshot } from './skills';
+import type {
+  MutatorId,
+  OperativeRoleId,
+  PingKind,
+  WeatherEventKind,
+} from './tacticalSystems';
+
+export interface DamageDirectionIndicator {
+  id: number;
+  angleRad: number; // 0 = front, PI = behind, +PI/2 = right
+  intensity: number; // 0..1
+}
+
+export interface FloatingDamageNumber {
+  id: number;
+  x: number; // viewport % 0..100
+  y: number; // viewport % 0..100
+  amount: number;
+  crit: boolean;
+  alpha: number; // 0..1
+}
+
+export interface TacticalPingHudItem {
+  id: string;
+  kind: PingKind;
+  label: string;
+  senderName: string;
+  x: number;
+  z: number;
+  cssColor: string;
+  screenX: number;
+  screenY: number;
+  inFront: boolean;
+}
+
+export interface QuickCommFeedEntry {
+  id: number;
+  sender: string;
+  message: string;
+  cssColor: string;
+}
 
 export interface HudSnapshot {
   levelId: string;
@@ -94,7 +135,41 @@ export interface HudSnapshot {
   isTouchDevice: boolean;
   quality: QualityLevel;
   muted: boolean;
+  musicMuted: boolean;
+  showFps: boolean;
+  fps: number;
+  resolutionScale: number;
   elapsedSeconds: number;
+  // New Tactical Systems: Roles, Mutators, Endless Mode, Field Supply, Weather, Slide/Melee, Pings, Revive
+  operativeRole: OperativeRoleId;
+  activeMutator: MutatorId;
+  endlessMode: boolean;
+  endlessWave: number;
+  endlessScore: number;
+  matchCredits: number;
+  supplyOpen: boolean;
+  turretCount: number;
+  maxTurrets: number;
+  weatherEvent: WeatherEventKind;
+  weatherTimer: number;
+  slideCooldownRatio: number; // 0 = ready, 1 = just used
+  meleeCooldownRatio: number; // 0 = ready, 1 = just used
+  isSliding: boolean;
+  damageIndicators: DamageDirectionIndicator[];
+  floatingDamages: FloatingDamageNumber[];
+  activePings: TacticalPingHudItem[];
+  commsLog: QuickCommFeedEntry[];
+  downedState: {
+    active: boolean;
+    timer: number;
+    maxTimer: number;
+    reviverName: string;
+  };
+  nearbyDownedMate: {
+    uid: string;
+    displayName: string;
+    progress: number;
+  } | null;
   // Multiplayer & Dynamic Difficulty Scaling
   multiplayerActive: boolean;
   roomCode: string;
@@ -112,6 +187,7 @@ export interface HudSnapshot {
     helmetTier: number;
     vestTier: number;
     alive: boolean;
+    downed?: boolean;
     x: number;
     z: number;
     slotIndex: number;
@@ -135,6 +211,8 @@ export interface HudSnapshot {
     lootSpots: Array<{ x: number; z: number; tier: number }>;
     stations: Array<{ x: number; z: number; kind: 'heal' | 'power' }>;
     walls: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+    turrets?: Array<{ x: number; z: number }>;
+    pings?: Array<{ x: number; z: number; cssColor: string }>;
   };
 }
 
@@ -150,8 +228,10 @@ export interface AABB {
   blocksCamera: boolean;
 }
 
+export type EnemyUnitType = 'walker' | 'scout' | 'exploder' | 'shield_heavy' | 'repair_drone';
+
 export interface EnemySpawnSpec {
-  type: 'walker' | 'scout';
+  type: EnemyUnitType;
   x: number;
   z: number;
   delay: number;

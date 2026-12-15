@@ -4,6 +4,7 @@ import { Trophy } from 'lucide-react';
 import { GameHUD } from './components/GameHUD';
 import { InventoryModal } from './components/InventoryModal';
 import { Overlays } from './components/Overlays';
+import { SupplyTerminalModal } from './components/SupplyTerminalModal';
 import { TouchControls } from './components/TouchControls';
 import {
   type AchievementStore,
@@ -33,10 +34,13 @@ import { type GameAchievementEvent, Sector07Engine } from './game/engine';
 import {
   auth,
   formatFirebaseAuthError,
+  formatFirestoreUserError,
+  isFirestoreOfflineError,
   resolveGoogleRedirectResult,
   testConnection,
 } from './game/firebase';
 import {
+  type AttachmentSlot,
   type ConsumableKind,
   computeAmmoCounts,
   computeConsumableCounts,
@@ -67,6 +71,14 @@ import {
   sanitizeUnlockedSkills,
   saveLocalUnlockedSkills,
 } from './game/skills';
+import {
+  type MutatorId,
+  type OperativeRoleId,
+  type QuickCommId,
+  type SupplyItemId,
+  loadSelectedRole,
+  submitEndlessLeaderboardScore,
+} from './game/tacticalSystems';
 import type { HudSnapshot, QualityLevel } from './game/types';
 
 interface ToastData {
@@ -181,7 +193,36 @@ const INITIAL_HUD: HudSnapshot = {
   isTouchDevice: false,
   quality: 'high',
   muted: false,
+  musicMuted: false,
+  showFps: false,
+  fps: 60,
+  resolutionScale: 1,
   elapsedSeconds: 0,
+  operativeRole: loadSelectedRole(),
+  activeMutator: 'none',
+  endlessMode: false,
+  endlessWave: 1,
+  endlessScore: 0,
+  matchCredits: 0,
+  supplyOpen: false,
+  turretCount: 0,
+  maxTurrets: 2,
+  weatherEvent: 'clear',
+  weatherTimer: 0,
+  slideCooldownRatio: 0,
+  meleeCooldownRatio: 0,
+  isSliding: false,
+  damageIndicators: [],
+  floatingDamages: [],
+  activePings: [],
+  commsLog: [],
+  downedState: {
+    active: false,
+    timer: 0,
+    maxTimer: 25,
+    reviverName: '',
+  },
+  nearbyDownedMate: null,
   multiplayerActive: false,
   roomCode: '',
   squadCount: 1,
@@ -205,6 +246,8 @@ const INITIAL_HUD: HudSnapshot = {
     enemies: [],
     lootSpots: [],
     stations: [],
+    turrets: [],
+    pings: [],
     walls: FIRST_LEVEL.colliders.map((c) => ({
       minX: c.minX,
       maxX: c.maxX,
@@ -320,8 +363,10 @@ export default function App() {
         const hh = String(now.getHours()).padStart(2, '0');
         const mm = String(now.getMinutes()).padStart(2, '0');
         setLastSavedText(`Son senkronizasyon ${hh}:${mm}`);
-      } catch {
-        // Error surfaced by handleFirestoreError or ignored on transient offline state
+      } catch (err) {
+        if (isFirestoreOfflineError(err)) {
+          setLastSavedText('Yerel kaydedildi (bulut çevrimdışı)');
+        }
       } finally {
         setCloudSaving(false);
       }
@@ -359,7 +404,7 @@ export default function App() {
 
       setAuthLoading(true);
       try {
-        const loaded = await loadOrCreatePlayerProfile(firebaseUser);
+        const { profile: loaded, offlineFallback } = await loadOrCreatePlayerProfile(firebaseUser);
         const mergedBounties = mergeDailyBountyStates(
           dailyBountiesRef.current,
           loaded.dailyBounties,
@@ -429,11 +474,13 @@ export default function App() {
           engineRef.current.setWeaponLoadout(loaded.loadout);
           engineRef.current.applyCloudInventory(loaded.savedInventory);
         }
-        setLastSavedText('Google profili yüklendi');
-      } catch (err) {
-        setAuthError(
-          err instanceof Error ? err.message : 'Google profili yüklenemedi.',
+        setLastSavedText(
+          offlineFallback
+            ? 'Yerel kayıt aktif (bulut bağlantısı bekleniyor)'
+            : 'Google profili yüklendi',
         );
+      } catch (err) {
+        setAuthError(formatFirestoreUserError(err, 'Google profili yüklenemedi.'));
       } finally {
         setAuthLoading(false);
       }
@@ -613,6 +660,26 @@ export default function App() {
       onSavedSessionCleared: () => setSavedSession(null),
       onMultiplayerRoomStart: (mapId, playerCount) => {
         engine.startMultiplayerMatch(mapId, playerCount);
+      },
+      onEndlessComplete: (data) => {
+        const curProfile = profileRef.current;
+        const uid = curProfile?.uid || 'guest_local';
+        const displayName = curProfile?.displayName || 'Yerel Operatif';
+        const level = curProfile?.level || 1;
+        void submitEndlessLeaderboardScore({
+          uid,
+          displayName,
+          roleId: data.roleId,
+          score: data.score,
+          wave: data.wave,
+          kills: data.kills,
+          level,
+        });
+        pushToast({
+          badge: 'Sonsuz Mod Skoru Kaydedildi',
+          title: `${data.score.toLocaleString('tr-TR')} Puan · Dalga ${data.wave}`,
+          detail: `${data.kills} makine imha edildi — Liderlik tablosu güncellendi`,
+        });
       },
     });
     engineRef.current = engine;
@@ -1161,6 +1228,64 @@ export default function App() {
     engineRef.current?.triggerOverdrive();
   }, []);
 
+  const handleStartEndless = useCallback(() => {
+    setExitPromptMode(false);
+    engineRef.current?.setSquadDifficulty(1);
+    engineRef.current?.startEndlessMode();
+  }, []);
+
+  const handleSelectRole = useCallback((roleId: OperativeRoleId) => {
+    engineRef.current?.setOperativeRole(roleId);
+  }, []);
+
+  const handleSelectMutator = useCallback((mutId: MutatorId) => {
+    engineRef.current?.setActiveMutator(mutId);
+  }, []);
+
+  const handleToggleSupply = useCallback(() => {
+    engineRef.current?.toggleSupplyTerminal();
+  }, []);
+
+  const handleCloseSupply = useCallback(() => {
+    engineRef.current?.setSupplyOpen(false);
+  }, []);
+
+  const handlePurchaseSupply = useCallback((itemId: SupplyItemId) => {
+    engineRef.current?.purchaseSupplyItem(itemId);
+  }, []);
+
+  const handleDetachAttachment = useCallback((slot: 0 | 1, attSlot: AttachmentSlot) => {
+    engineRef.current?.detachWeaponAttachment(slot, attSlot);
+  }, []);
+
+  const handleTriggerSlide = useCallback(() => {
+    engineRef.current?.triggerSlide();
+  }, []);
+
+  const handleTriggerMelee = useCallback(() => {
+    engineRef.current?.triggerMeleeSlash();
+  }, []);
+
+  const handleTriggerPing = useCallback(() => {
+    engineRef.current?.triggerTacticalPing('enemy');
+  }, []);
+
+  const handleQuickComm = useCallback((commId: QuickCommId) => {
+    engineRef.current?.sendQuickComm(commId);
+  }, []);
+
+  const handleToggleMusicMute = useCallback(() => {
+    engineRef.current?.toggleMusicMute();
+  }, []);
+
+  const handleToggleShowFps = useCallback(() => {
+    engineRef.current?.toggleShowFps();
+  }, []);
+
+  const handleResolutionScaleChange = useCallback((scale: number) => {
+    engineRef.current?.setResolutionScale(scale);
+  }, []);
+
   const availableCredits = profile ? profile.credits : guestWallet.credits;
   const totalEarnedXp = profile
     ? computeCumulativeEarnedXp(profile.level, profile.xp, getXpForNextLevel)
@@ -1191,6 +1316,7 @@ export default function App() {
           onToggleMute={handleToggleMute}
           onRelayAction={handleRelayAction}
           onToggleInventory={handleToggleInventory}
+          onToggleSupply={handleToggleSupply}
           onPickupNearestLoot={handlePickupNearestLoot}
           onSwitchWeaponSlot={handleSwitchWeaponSlot}
           onReload={handleReload}
@@ -1198,27 +1324,39 @@ export default function App() {
           onTriggerNova={handleTriggerNova}
           onTriggerDrone={handleTriggerDrone}
           onTriggerOverdrive={handleTriggerOverdrive}
+          onTriggerSlide={handleTriggerSlide}
+          onTriggerMelee={handleTriggerMelee}
+          onTriggerPing={handleTriggerPing}
+          onQuickComm={handleQuickComm}
         />
       )}
 
-      {isActivePlay && !hud.paused && !hud.inventoryOpen && !webglError && hud.isTouchDevice && (
-        <TouchControls
-          hud={hud}
-          onMove={handleTouchMove}
-          onLookDelta={handleTouchLook}
-          onFireChange={handleTouchFire}
-          onDash={handleDash}
-          onToggleShield={handleToggleShield}
-          onRelayAction={handleRelayAction}
-          onToggleInventory={handleToggleInventory}
-          onPickupLoot={handlePickupNearestLoot}
-          onReload={handleReload}
-          onSwitchWeapon={handleCycleWeapon}
-          onTriggerNova={handleTriggerNova}
-          onTriggerDrone={handleTriggerDrone}
-          onTriggerOverdrive={handleTriggerOverdrive}
-        />
-      )}
+      {isActivePlay &&
+        !hud.paused &&
+        !hud.inventoryOpen &&
+        !hud.supplyOpen &&
+        !webglError &&
+        hud.isTouchDevice && (
+          <TouchControls
+            hud={hud}
+            onMove={handleTouchMove}
+            onLookDelta={handleTouchLook}
+            onFireChange={handleTouchFire}
+            onDash={handleDash}
+            onSlide={handleTriggerSlide}
+            onMelee={handleTriggerMelee}
+            onToggleShield={handleToggleShield}
+            onRelayAction={handleRelayAction}
+            onToggleInventory={handleToggleInventory}
+            onToggleSupply={handleToggleSupply}
+            onPickupLoot={handlePickupNearestLoot}
+            onReload={handleReload}
+            onSwitchWeapon={handleCycleWeapon}
+            onTriggerNova={handleTriggerNova}
+            onTriggerDrone={handleTriggerDrone}
+            onTriggerOverdrive={handleTriggerOverdrive}
+          />
+        )}
 
       {isActivePlay && hud.inventoryOpen && !hud.paused && !webglError && (
         <InventoryModal
@@ -1229,6 +1367,15 @@ export default function App() {
           onEquipItem={handleEquipInventoryItem}
           onDropItem={handleDropInventoryItem}
           onSwitchWeaponSlot={handleSwitchWeaponSlot}
+          onDetachAttachment={handleDetachAttachment}
+        />
+      )}
+
+      {isActivePlay && hud.supplyOpen && !hud.paused && !webglError && (
+        <SupplyTerminalModal
+          hud={hud}
+          onPurchase={handlePurchaseSupply}
+          onClose={handleCloseSupply}
         />
       )}
 
@@ -1264,6 +1411,9 @@ export default function App() {
         onLaunchCoopMatch={handleLaunchCoopMatch}
         onDisconnectRoomSocket={handleDisconnectRoomSocket}
         onStart={handleStart}
+        onStartEndless={handleStartEndless}
+        onSelectRole={handleSelectRole}
+        onSelectMutator={handleSelectMutator}
         onResume={handleResume}
         onRestart={handleRestart}
         onResumeSavedSession={handleResumeSavedSession}
@@ -1273,6 +1423,9 @@ export default function App() {
         onNextLevel={handleNextLevel}
         onQualityChange={handleQuality}
         onToggleMute={handleToggleMute}
+        onToggleMusicMute={handleToggleMusicMute}
+        onToggleShowFps={handleToggleShowFps}
+        onResolutionScaleChange={handleResolutionScaleChange}
         onLoadoutChange={handleLoadoutChange}
       />
 

@@ -13,9 +13,13 @@ import {
 } from 'lucide-react';
 import {
   AMMO_DEFS,
+  ATTACHMENT_DEFS,
+  ATTACHMENT_SLOT_LABELS,
+  type AttachmentSlot,
   CONSUMABLE_DEFS,
   type InventoryItem,
   WEAPON_DEFS,
+  computeWeaponEffectiveStats,
 } from '../game/inventory';
 import type { HudSnapshot } from '../game/types';
 
@@ -27,6 +31,7 @@ interface InventoryModalProps {
   onEquipItem: (itemId: string) => void;
   onDropItem: (itemId: string) => void;
   onSwitchWeaponSlot: (slot: 0 | 1) => void;
+  onDetachAttachment: (slot: 0 | 1, attSlot: AttachmentSlot) => void;
 }
 
 const TIER_BORDER: Record<number, string> = {
@@ -57,6 +62,8 @@ function getCategoryLabel(item: InventoryItem): string {
       return 'Tüketim';
     case 'ammo':
       return 'Mühimmat';
+    case 'attachment':
+      return 'Eklenti';
   }
 }
 
@@ -68,6 +75,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   onEquipItem,
   onDropItem,
   onSwitchWeaponSlot,
+  onDetachAttachment,
 }) => {
   const { inventory } = hud;
   const weightPct = Math.min(
@@ -231,16 +239,19 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               ) : (
                 inventory.bagItems.map((item) => {
                   const isConsumable = item.category === 'consumable';
+                  const isAttachment = item.category === 'attachment';
                   const isEquippable =
                     item.category === 'weapon' ||
                     item.category === 'helmet' ||
                     item.category === 'vest' ||
                     item.category === 'backpack' ||
-                    item.category === 'shield_core';
+                    item.category === 'shield_core' ||
+                    isAttachment;
                   const consumableDef = item.consumableKind
                     ? CONSUMABLE_DEFS[item.consumableKind]
                     : null;
                   const ammoDef = item.ammoType ? AMMO_DEFS[item.ammoType] : null;
+                  const attDef = item.attachmentId ? ATTACHMENT_DEFS[item.attachmentId] : null;
                   const totalWeight = Math.round(item.unitWeight * item.quantity);
 
                   return (
@@ -258,6 +269,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                               backgroundColor:
                                 consumableDef?.cssColor ||
                                 ammoDef?.cssColor ||
+                                attDef?.cssColor ||
                                 (item.tier === 3
                                   ? '#facc15'
                                   : item.tier === 2
@@ -294,7 +306,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                             onClick={() => onEquipItem(item.id)}
                             className="px-2.5 py-1.5 rounded-md bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs transition-colors cursor-pointer"
                           >
-                            Kuşan
+                            {isAttachment ? 'Tak' : 'Kuşan'}
                           </button>
                         )}
                         <button
@@ -334,57 +346,105 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 const def = inst ? WEAPON_DEFS[inst.weaponId] : null;
                 const ammoDef = def ? AMMO_DEFS[def.ammoType] : null;
                 const reserve = def ? inventory.ammoCounts[def.ammoType] : 0;
+                const effective = inst ? computeWeaponEffectiveStats(inst) : null;
 
                 return (
-                  <button
+                  <div
                     key={slotIdx}
-                    type="button"
-                    onClick={() => inst && onSwitchWeaponSlot(slotIdx)}
-                    disabled={!inst}
                     className={`w-full text-left rounded-lg border p-3 transition-colors ${
                       isActive && inst
-                        ? 'bg-[#13233b] border-sky-400 cursor-pointer'
+                        ? 'bg-[#13233b] border-sky-400'
                         : inst
-                          ? 'bg-[#101a2c] border-slate-700 hover:border-slate-500 cursor-pointer'
-                          : 'bg-[#0b1220] border-dashed border-slate-800 cursor-default'
+                          ? 'bg-[#101a2c] border-slate-700 hover:border-slate-500'
+                          : 'bg-[#0b1220] border-dashed border-slate-800'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono-num text-[11px] font-bold text-sky-300">
-                        YUVA {slotIdx + 1} {isActive && inst ? '· AKTİF' : ''}
-                      </span>
-                      {def && (
-                        <span className={`font-mono-num text-[11px] font-semibold ${TIER_TEXT[def.tier]}`}>
-                          Sv.{def.tier} · {def.classLabel}
+                    <button
+                      type="button"
+                      onClick={() => inst && onSwitchWeaponSlot(slotIdx)}
+                      disabled={!inst}
+                      className={`w-full text-left ${inst ? 'cursor-pointer' : 'cursor-default'}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono-num text-[11px] font-bold text-sky-300">
+                          YUVA {slotIdx + 1} {isActive && inst ? '· AKTİF' : ''}
                         </span>
-                      )}
-                    </div>
-
-                    {inst && def && ammoDef ? (
-                      <div className="mt-1.5 space-y-1.5">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="font-display text-sm font-bold text-white">
-                            {def.name}
+                        {def && (
+                          <span className={`font-mono-num text-[11px] font-semibold ${TIER_TEXT[def.tier]}`}>
+                            Sv.{def.tier} · {def.classLabel}
                           </span>
-                          <span className="font-mono-num text-sm font-bold text-amber-300">
-                            {inst.ammoInMag} / {reserve}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono-num">
-                          <span>
-                            Hasar: {def.damage}
-                            {def.pellets > 1 ? `×${def.pellets}` : ''}
-                          </span>
-                          <span>Mühimmat: {ammoDef.shortName}</span>
-                          <span>Şarjör: {def.magSize}</span>
-                        </div>
+                        )}
                       </div>
-                    ) : (
-                      <div className="mt-1.5 text-xs text-slate-500">
-                        Boş silah yuvası — sahadan ikinci silah topla
+
+                      {inst && def && ammoDef && effective ? (
+                        <div className="mt-1.5 space-y-1.5">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="font-display text-sm font-bold text-white">
+                              {def.name}
+                            </span>
+                            <span className="font-mono-num text-sm font-bold text-amber-300">
+                              {inst.ammoInMag} / {reserve}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono-num">
+                            <span>
+                              Hasar: {def.damage}
+                              {def.pellets > 1 ? `×${def.pellets}` : ''}
+                            </span>
+                            <span>Mühimmat: {ammoDef.shortName}</span>
+                            <span>Şarjör: {effective.magSize}</span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-1.5 text-xs text-slate-500">
+                          Boş silah yuvası — sahadan ikinci silah topla
+                        </div>
+                      )}
+                    </button>
+
+                    {/* Weapon Attachment Slots (Mag / Muzzle / Optic) */}
+                    {inst && (
+                      <div className="grid grid-cols-3 gap-1.5 mt-2.5 pt-2 border-t border-slate-700/60">
+                        {(['mag', 'muzzle', 'optic'] as const).map((attSlot) => {
+                          const equippedId = inst.attachments?.[attSlot];
+                          const equippedDef = equippedId ? ATTACHMENT_DEFS[equippedId] : null;
+                          return (
+                            <div
+                              key={attSlot}
+                              className={`rounded border px-1.5 py-1 text-[10px] flex items-center justify-between gap-1 ${
+                                equippedDef
+                                  ? 'bg-[#0d192b] border-sky-400/50 text-slate-100'
+                                  : 'bg-[#09101d] border-slate-800 text-slate-500'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-[9px] uppercase text-slate-400 leading-none">
+                                  {ATTACHMENT_SLOT_LABELS[attSlot]}
+                                </div>
+                                <div
+                                  className="truncate font-semibold mt-0.5"
+                                  style={equippedDef ? { color: equippedDef.cssColor } : undefined}
+                                >
+                                  {equippedDef ? equippedDef.shortName : 'Boş'}
+                                </div>
+                              </div>
+                              {equippedDef && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDetachAttachment(slotIdx, attSlot)}
+                                  title={`${equippedDef.name} sök`}
+                                  aria-label={`${equippedDef.name} sök`}
+                                  className="w-4 h-4 rounded bg-slate-800 hover:bg-rose-500/30 text-slate-300 hover:text-rose-200 flex items-center justify-center shrink-0 cursor-pointer"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
-                  </button>
+                  </div>
                 );
               })}
             </div>

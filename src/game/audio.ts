@@ -24,8 +24,124 @@ export class SoundEngine {
   private relayLoop: LoopNodes | null = null;
   private relayLoopActive = false;
 
+  // Dynamic procedural synth-pulse combat music engine
+  private musicMuted = false;
+  private musicIntensity: 'off' | 'calm' | 'combat' | 'boss' = 'off';
+  private musicTimer: number | null = null;
+  private musicStep = 0;
+
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public isMusicMuted(): boolean {
+    return this.musicMuted;
+  }
+
+  public setMusicMuted(muted: boolean): void {
+    this.musicMuted = muted;
+    if (muted) {
+      this.stopMusicTimer();
+    } else if (this.musicIntensity !== 'off' && !this.muted) {
+      this.ensureMusicTimer();
+    }
+  }
+
+  public setMusicIntensity(intensity: 'off' | 'calm' | 'combat' | 'boss'): void {
+    if (this.musicIntensity === intensity) return;
+    this.musicIntensity = intensity;
+    if (intensity === 'off' || this.muted || this.musicMuted) {
+      this.stopMusicTimer();
+      return;
+    }
+    this.ensureMusicTimer();
+  }
+
+  private stopMusicTimer(): void {
+    if (this.musicTimer !== null) {
+      window.clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+  }
+
+  private ensureMusicTimer(): void {
+    this.stopMusicTimer();
+    if (this.muted || this.musicMuted || this.musicIntensity === 'off') return;
+    const stepMs = this.musicIntensity === 'boss' ? 145 : this.musicIntensity === 'combat' ? 185 : 270;
+    this.musicTimer = window.setInterval(() => {
+      this.triggerMusicStep();
+    }, stepMs);
+  }
+
+  private triggerMusicStep(): void {
+    if (this.muted || this.musicMuted || this.musicIntensity === 'off') return;
+    const audio = this.ready();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+    const step = this.musicStep % 16;
+    this.musicStep += 1;
+
+    // Sci-fi minor bassline progression (D minor tactical pulse)
+    const bassScale =
+      this.musicIntensity === 'boss'
+        ? [73.42, 73.42, 87.31, 73.42, 110.0, 98.0, 82.41, 73.42]
+        : [73.42, 73.42, 87.31, 98.0, 65.41, 65.41, 82.41, 73.42];
+    const bassFreq = bassScale[Math.floor(step / 2) % bassScale.length];
+
+    // Pulsing analog synth bass
+    if (this.musicIntensity === 'boss' || step % 2 === 0) {
+      const osc = ctx.createOscillator();
+      const filt = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = this.musicIntensity === 'calm' ? 'triangle' : 'sawtooth';
+      osc.frequency.setValueAtTime(bassFreq, now);
+      filt.type = 'lowpass';
+      filt.frequency.setValueAtTime(
+        this.musicIntensity === 'boss' ? 520 : this.musicIntensity === 'combat' ? 360 : 210,
+        now,
+      );
+      filt.Q.value = 3.0;
+      const vol = this.musicIntensity === 'boss' ? 0.055 : this.musicIntensity === 'combat' ? 0.042 : 0.025;
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(vol, now + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(out);
+      osc.start(now);
+      osc.stop(now + 0.155);
+    }
+
+    // Tactical kick drum on beats 0, 4, 8, 12 during combat/boss
+    if (this.musicIntensity !== 'calm' && step % 4 === 0) {
+      const kick = ctx.createOscillator();
+      const kg = ctx.createGain();
+      kick.type = 'sine';
+      kick.frequency.setValueAtTime(112, now);
+      kick.frequency.exponentialRampToValueAtTime(38, now + 0.09);
+      kg.gain.setValueAtTime(this.musicIntensity === 'boss' ? 0.095 : 0.065, now);
+      kg.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      kick.connect(kg);
+      kg.connect(out);
+      kick.start(now);
+      kick.stop(now + 0.11);
+    }
+
+    // High arpeggio tension lead during boss phase
+    if (this.musicIntensity === 'boss' && step % 2 === 1) {
+      const arp = [293.66, 349.23, 440.0, 523.25, 440.0, 349.23, 329.63, 293.66];
+      const lead = ctx.createOscillator();
+      const lg = ctx.createGain();
+      lead.type = 'triangle';
+      lead.frequency.setValueAtTime(arp[Math.floor(step / 2) % arp.length], now);
+      lg.gain.setValueAtTime(0.024, now);
+      lg.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      lead.connect(lg);
+      lg.connect(out);
+      lead.start(now);
+      lead.stop(now + 0.12);
+    }
   }
 
   public setMuted(muted: boolean): void {
@@ -37,6 +153,9 @@ export class SoundEngine {
     }
     if (muted) {
       this.stopAllLoops();
+      this.stopMusicTimer();
+    } else if (!this.musicMuted && this.musicIntensity !== 'off') {
+      this.ensureMusicTimer();
     }
   }
 
@@ -1352,8 +1471,134 @@ export class SoundEngine {
     this.triggerMechanicalClick(ctx, out, now + 0.32, 2600, 0.12);
   }
 
+  // ---- 7. Slide, Melee Plasma Slash, Auto-Turret, Tactical Ping & Supply Purchase SFX ----
+
+  public playSlide(): void {
+    const audio = this.ready();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    const grit = this.createNoiseSource(ctx, 'pink');
+    const filt = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    filt.type = 'bandpass';
+    filt.frequency.setValueAtTime(1400, now);
+    filt.frequency.exponentialRampToValueAtTime(380, now + 0.32);
+    filt.Q.value = 1.6;
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    grit.connect(filt);
+    filt.connect(gain);
+    gain.connect(out);
+    grit.start(now, Math.random());
+    grit.stop(now + 0.36);
+  }
+
+  public playMeleeSlash(): void {
+    const audio = this.ready();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    // Plasma blade sweep
+    const osc = ctx.createOscillator();
+    const filt = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(680, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.19);
+    filt.type = 'bandpass';
+    filt.frequency.setValueAtTime(2400, now);
+    filt.frequency.exponentialRampToValueAtTime(480, now + 0.19);
+    filt.Q.value = 2.4;
+    gain.gain.setValueAtTime(0.2, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+    osc.connect(filt);
+    filt.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.22);
+
+    const whoosh = this.createNoiseSource(ctx, 'white');
+    const wf = ctx.createBiquadFilter();
+    const wg = ctx.createGain();
+    wf.type = 'highpass';
+    wf.frequency.value = 1600;
+    wg.gain.setValueAtTime(0.14, now);
+    wg.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    whoosh.connect(wf);
+    wf.connect(wg);
+    wg.connect(out);
+    whoosh.start(now, Math.random());
+    whoosh.stop(now + 0.18);
+  }
+
+  public playTurretShot(): void {
+    const audio = this.ready();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(1240 + Math.random() * 140, now);
+    osc.frequency.exponentialRampToValueAtTime(260, now + 0.065);
+    gain.gain.setValueAtTime(0.06, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.072);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
+  public playPing(): void {
+    const audio = this.ready();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    [880, 1318.5].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const t = now + idx * 0.06;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.11, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.18);
+    });
+  }
+
+  public playSupplyBuy(): void {
+    const audio = this.ready();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    this.triggerMechanicalClick(ctx, out, now, 2200, 0.12);
+    [523.25, 659.25, 1046.5].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + 0.04 + idx * 0.055;
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.1, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.22);
+    });
+  }
+
   public dispose(): void {
     this.stopAllLoops();
+    this.stopMusicTimer();
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

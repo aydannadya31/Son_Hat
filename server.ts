@@ -31,6 +31,7 @@ interface SquadPlayerState {
   helmetTier: number;
   vestTier: number;
   alive: boolean;
+  downed?: boolean;
   skinId?: string;
   effectId?: string;
   shieldStyleId?: string;
@@ -238,6 +239,7 @@ async function startServer(): Promise<void> {
         s.helmetTier = Number(msg.helmetTier) || 0;
         s.vestTier = Number(msg.vestTier) || 0;
         s.alive = msg.alive !== false;
+        s.downed = Boolean(msg.downed);
 
         broadcastRoom(
           room,
@@ -303,6 +305,45 @@ async function startServer(): Promise<void> {
           },
           activeClient.uid,
         );
+      } else if (type === 'player:ping') {
+        broadcastRoom(
+          room,
+          {
+            type: 'player:ping',
+            uid: activeClient.uid,
+            senderName: activeClient.state.displayName,
+            kind: String(msg.kind || 'enemy').slice(0, 16),
+            x: Number(msg.x) || 0,
+            z: Number(msg.z) || 0,
+          },
+          activeClient.uid,
+        );
+      } else if (type === 'player:comm') {
+        broadcastRoom(
+          room,
+          {
+            type: 'player:comm',
+            uid: activeClient.uid,
+            senderName: activeClient.state.displayName,
+            kind: String(msg.kind || 'defend').slice(0, 16),
+            message: String(msg.message || '').slice(0, 120),
+          },
+          activeClient.uid,
+        );
+      } else if (type === 'player:revive') {
+        const targetUid = String(msg.targetUid || '').slice(0, 128);
+        if (targetUid) {
+          broadcastRoom(
+            room,
+            {
+              type: 'player:revive',
+              fromUid: activeClient.uid,
+              reviverName: activeClient.state.displayName,
+              targetUid,
+            },
+            activeClient.uid,
+          );
+        }
       } else if (type === 'leave') {
         detachClient();
       }

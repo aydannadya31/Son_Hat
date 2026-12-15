@@ -2,6 +2,7 @@ import type { SerializedInventoryState } from './inventory';
 import type {
   BossState,
   EnemySpawnSpec,
+  EnemyUnitType,
   MissionPhase,
   RelayState,
 } from './types';
@@ -225,7 +226,7 @@ export function getAchievementById(id: AchievementId): AchievementDefinition | u
 // ---- Mid-Mission Save & Resume Snapshot ----
 
 export interface SavedEnemyState {
-  type: 'walker' | 'scout';
+  type: EnemyUnitType;
   x: number;
   z: number;
   hp: number;

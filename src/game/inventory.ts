@@ -12,6 +12,27 @@ export type ConsumableKind =
   | 'shield_cell'
   | 'relay_kit';
 
+export type AttachmentSlot = 'mag' | 'muzzle' | 'optic';
+
+export type AttachmentId = 'extended_mag' | 'compensator' | 'holo_sight' | 'laser_grip';
+
+export interface AttachmentDef {
+  id: AttachmentId;
+  slot: AttachmentSlot;
+  name: string;
+  shortName: string;
+  description: string;
+  tier: GearTier;
+  weight: number;
+  magMult: number;
+  recoilMult: number;
+  spreadMult: number;
+  reloadMult: number;
+  critBonus: number;
+  accentHex: number;
+  cssColor: string;
+}
+
 export type LootCategory =
   | 'weapon'
   | 'helmet'
@@ -19,7 +40,8 @@ export type LootCategory =
   | 'backpack'
   | 'shield_core'
   | 'consumable'
-  | 'ammo';
+  | 'ammo'
+  | 'attachment';
 
 export interface WeaponDef {
   id: WeaponArchetypeId;
@@ -94,6 +116,7 @@ export interface WeaponInstance {
   uid: string;
   weaponId: WeaponArchetypeId;
   ammoInMag: number;
+  attachments?: Partial<Record<AttachmentSlot, AttachmentId>>;
 }
 
 export interface InventoryItem {
@@ -110,6 +133,7 @@ export interface InventoryItem {
   maxDurability?: number;
   consumableKind?: ConsumableKind;
   ammoType?: AmmoType;
+  attachmentId?: AttachmentId;
 }
 
 export interface GroundLootPreview {
@@ -371,6 +395,117 @@ export const QUICK_CONSUMABLE_ORDER: ConsumableKind[] = [
   'shield_cell',
 ];
 
+export const ATTACHMENT_SLOT_LABELS: Record<AttachmentSlot, string> = {
+  mag: 'Şarjör',
+  muzzle: 'Namlu',
+  optic: 'Nişangâh',
+};
+
+export const ATTACHMENT_DEFS: Record<AttachmentId, AttachmentDef> = {
+  extended_mag: {
+    id: 'extended_mag',
+    slot: 'mag',
+    name: 'Uzatılmış Şarjör',
+    shortName: 'Uz. Şarjör',
+    description: '+%35 Şarjör kapasitesi · -%12 dolum süresi',
+    tier: 2,
+    weight: 5,
+    magMult: 1.35,
+    recoilMult: 1.0,
+    spreadMult: 1.0,
+    reloadMult: 0.88,
+    critBonus: 0,
+    accentHex: 0x38bdf8,
+    cssColor: '#38bdf8',
+  },
+  compensator: {
+    id: 'compensator',
+    slot: 'muzzle',
+    name: 'Namlu Kompansatörü',
+    shortName: 'Kompansatör',
+    description: '-%32 Geri tepme · -%24 mermi dağılımı',
+    tier: 2,
+    weight: 4,
+    magMult: 1.0,
+    recoilMult: 0.68,
+    spreadMult: 0.76,
+    reloadMult: 1.0,
+    critBonus: 0,
+    accentHex: 0xf97316,
+    cssColor: '#f97316',
+  },
+  holo_sight: {
+    id: 'holo_sight',
+    slot: 'optic',
+    name: 'Holografik Nişangâh',
+    shortName: 'Holo Optik',
+    description: '+%18 Kritik zayıf nokta hasarı · -%22 dağılım',
+    tier: 3,
+    weight: 4,
+    magMult: 1.0,
+    recoilMult: 0.92,
+    spreadMult: 0.78,
+    reloadMult: 1.0,
+    critBonus: 0.18,
+    accentHex: 0xfacc15,
+    cssColor: '#facc15',
+  },
+  laser_grip: {
+    id: 'laser_grip',
+    slot: 'muzzle',
+    name: 'Taktik Lazer Dengeleyici',
+    shortName: 'Lazer Mod',
+    description: '-%40 Mermi dağılımı · -%18 geri tepme · +%8 kritik',
+    tier: 3,
+    weight: 5,
+    magMult: 1.0,
+    recoilMult: 0.82,
+    spreadMult: 0.6,
+    reloadMult: 0.95,
+    critBonus: 0.08,
+    accentHex: 0x34d399,
+    cssColor: '#34d399',
+  },
+};
+
+export interface EffectiveWeaponStats {
+  magSize: number;
+  recoil: number;
+  spread: number;
+  reloadTime: number;
+  critBonus: number;
+}
+
+export function computeWeaponEffectiveStats(inst: WeaponInstance | null): EffectiveWeaponStats {
+  const def = inst ? WEAPON_DEFS[inst.weaponId] ?? WEAPON_DEFS.ar_pulse : WEAPON_DEFS.ar_pulse;
+  let magMult = 1;
+  let recoilMult = 1;
+  let spreadMult = 1;
+  let reloadMult = 1;
+  let critBonus = 0;
+
+  if (inst?.attachments) {
+    for (const attId of Object.values(inst.attachments)) {
+      if (!attId) continue;
+      const att = ATTACHMENT_DEFS[attId];
+      if (!att) continue;
+      magMult *= att.magMult;
+      recoilMult *= att.recoilMult;
+      spreadMult *= att.spreadMult;
+      reloadMult *= att.reloadMult;
+      critBonus += att.critBonus;
+    }
+  }
+
+  return {
+    magSize: Math.max(def.magSize, Math.round(def.magSize * magMult)),
+    recoil: Math.max(0.12, def.recoil * recoilMult),
+    spread: Math.max(0.001, def.spread * spreadMult),
+    reloadTime: Math.max(0.65, def.reloadTime * reloadMult),
+    critBonus,
+  };
+}
+
 let uidCounter = 1;
 export function nextLootUid(prefix = 'item'): string {
   uidCounter += 1;
@@ -525,6 +660,20 @@ export function createAmmoLootItem(ammoType: AmmoType, quantity?: number): Inven
     quantity: quantity ?? def.defaultPack,
     unitWeight: def.unitWeight,
     ammoType,
+  };
+}
+
+export function createAttachmentLootItem(attachmentId: AttachmentId): InventoryItem {
+  const def = ATTACHMENT_DEFS[attachmentId];
+  return {
+    id: nextLootUid('att'),
+    category: 'attachment',
+    name: def.name,
+    subtitle: `${ATTACHMENT_SLOT_LABELS[def.slot]} · ${def.description}`,
+    tier: def.tier,
+    quantity: 1,
+    unitWeight: def.weight,
+    attachmentId,
   };
 }
 

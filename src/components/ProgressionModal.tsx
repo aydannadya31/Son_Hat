@@ -91,7 +91,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
 
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
           {authError && (
-            <div className="rounded-lg border border-rose-400/45 bg-rose-500/12 px-4 py-2.5 text-xs text-rose-200">
+            <div className="rounded-lg border border-rose-400/45 bg-rose-500/12 px-4 py-2.5 text-xs text-rose-200 break-words [overflow-wrap:anywhere]">
               {authError}
             </div>
           )}

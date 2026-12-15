@@ -3,12 +3,14 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -25,8 +27,11 @@ import {
   auth,
   db,
   formatFirebaseAuthError,
+  formatFirestoreUserError,
   googleProvider,
   handleFirestoreError,
+  isFirestoreOfflineError,
+  logFirestoreError,
 } from './firebase';
 import { type SkillId, sanitizeUnlockedSkills } from './skills';
 import {
@@ -368,53 +373,105 @@ export async function signOutGoogleAccount(): Promise<void> {
   await signOut(auth);
 }
 
-export async function loadOrCreatePlayerProfile(user: User): Promise<PlayerProfileData> {
+const PROFILE_CACHE_PREFIX = 'sonhat_profile_cache_v1_';
+
+export interface LoadProfileResult {
+  profile: PlayerProfileData;
+  offlineFallback: boolean;
+}
+
+function normalizeLoadedProfile(
+  user: User,
+  data: Partial<PlayerProfileData>,
+): PlayerProfileData {
+  return {
+    uid: user.uid,
+    displayName: sanitizeDisplayName(data.displayName || user.displayName),
+    photoURL: String(data.photoURL || user.photoURL || '').slice(0, 300),
+    level: Math.max(1, Math.min(100, Math.floor(Number(data.level) || 1))),
+    xp: Math.max(0, Math.floor(Number(data.xp) || 0)),
+    credits: Math.max(0, Math.floor(Number(data.credits) || 0)),
+    skillPoints: Math.max(0, Math.min(200, Math.floor(Number(data.skillPoints) || 0))),
+    upgrades: sanitizeUpgrades(data.upgrades),
+    stats: {
+      totalKills: Math.max(0, Math.floor(Number(data.stats?.totalKills) || 0)),
+      bossesDefeated: Math.max(0, Math.floor(Number(data.stats?.bossesDefeated) || 0)),
+      missionsCompleted: Math.max(0, Math.floor(Number(data.stats?.missionsCompleted) || 0)),
+      flawlessClears: Math.max(0, Math.floor(Number(data.stats?.flawlessClears) || 0)),
+      totalShieldAbsorbed: Math.max(0, Math.floor(Number(data.stats?.totalShieldAbsorbed) || 0)),
+      totalStationsCollected: Math.max(
+        0,
+        Math.floor(Number(data.stats?.totalStationsCollected) || 0),
+      ),
+    },
+    unlockedAchievements: Array.isArray(data.unlockedAchievements)
+      ? data.unlockedAchievements.slice(0, 20)
+      : [],
+    completedLevels: Array.isArray(data.completedLevels)
+      ? data.completedLevels.slice(0, 20)
+      : [],
+    loadout: data.loadout
+      ? {
+          skinId: data.loadout.skinId,
+          effectId: data.loadout.effectId,
+          shieldStyleId: data.loadout.shieldStyleId,
+        }
+      : loadSavedLoadout(),
+    savedInventory: sanitizeInventory(data.savedInventory),
+    dailyBounties: sanitizeDailyBountyState(data.dailyBounties),
+    unlockedSkills: sanitizeUnlockedSkills(data.unlockedSkills),
+  };
+}
+
+function loadCachedPlayerProfile(user: User): PlayerProfileData | null {
+  try {
+    const raw = window.localStorage.getItem(`${PROFILE_CACHE_PREFIX}${user.uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PlayerProfileData>;
+    return normalizeLoadedProfile(user, parsed);
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedPlayerProfile(profile: PlayerProfileData): void {
+  try {
+    window.localStorage.setItem(
+      `${PROFILE_CACHE_PREFIX}${profile.uid}`,
+      JSON.stringify(profile),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function loadOrCreatePlayerProfile(user: User): Promise<LoadProfileResult> {
   const path = `players/${user.uid}`;
   const ref = doc(db, 'players', user.uid);
+
+  const readDocWithRetry = async () => {
+    try {
+      return await getDoc(ref);
+    } catch (firstErr) {
+      if (!isFirestoreOfflineError(firstErr)) throw firstErr;
+      await enableNetwork(db).catch(() => {});
+      await new Promise((resolve) => window.setTimeout(resolve, 650));
+      return await getDoc(ref);
+    }
+  };
+
   try {
-    const snap = await getDoc(ref);
+    const snap = await readDocWithRetry();
     if (snap.exists()) {
-      const data = snap.data() as Partial<PlayerProfileData>;
-      return {
-        uid: user.uid,
-        displayName: sanitizeDisplayName(data.displayName || user.displayName),
-        photoURL: String(data.photoURL || user.photoURL || '').slice(0, 300),
-        level: Math.max(1, Math.min(100, Math.floor(Number(data.level) || 1))),
-        xp: Math.max(0, Math.floor(Number(data.xp) || 0)),
-        credits: Math.max(0, Math.floor(Number(data.credits) || 0)),
-        skillPoints: Math.max(0, Math.min(200, Math.floor(Number(data.skillPoints) || 0))),
-        upgrades: sanitizeUpgrades(data.upgrades),
-        stats: {
-          totalKills: Math.max(0, Math.floor(Number(data.stats?.totalKills) || 0)),
-          bossesDefeated: Math.max(0, Math.floor(Number(data.stats?.bossesDefeated) || 0)),
-          missionsCompleted: Math.max(0, Math.floor(Number(data.stats?.missionsCompleted) || 0)),
-          flawlessClears: Math.max(0, Math.floor(Number(data.stats?.flawlessClears) || 0)),
-          totalShieldAbsorbed: Math.max(0, Math.floor(Number(data.stats?.totalShieldAbsorbed) || 0)),
-          totalStationsCollected: Math.max(
-            0,
-            Math.floor(Number(data.stats?.totalStationsCollected) || 0),
-          ),
-        },
-        unlockedAchievements: Array.isArray(data.unlockedAchievements)
-          ? data.unlockedAchievements.slice(0, 20)
-          : [],
-        completedLevels: Array.isArray(data.completedLevels)
-          ? data.completedLevels.slice(0, 20)
-          : [],
-        loadout: data.loadout
-          ? {
-              skinId: data.loadout.skinId,
-              effectId: data.loadout.effectId,
-              shieldStyleId: data.loadout.shieldStyleId,
-            }
-          : loadSavedLoadout(),
-        savedInventory: sanitizeInventory(data.savedInventory),
-        dailyBounties: sanitizeDailyBountyState(data.dailyBounties),
-        unlockedSkills: sanitizeUnlockedSkills(data.unlockedSkills),
-      };
+      const normalized = normalizeLoadedProfile(
+        user,
+        snap.data() as Partial<PlayerProfileData>,
+      );
+      saveCachedPlayerProfile(normalized);
+      return { profile: normalized, offlineFallback: false };
     }
 
-    const fresh = createDefaultProfile(user);
+    const fresh = loadCachedPlayerProfile(user) || createDefaultProfile(user);
     const batch = writeBatch(db);
     batch.set(ref, {
       ...fresh,
@@ -422,13 +479,21 @@ export async function loadOrCreatePlayerProfile(user: User): Promise<PlayerProfi
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
-    return fresh;
+    saveCachedPlayerProfile(fresh);
+    return { profile: fresh, offlineFallback: false };
   } catch (error) {
+    if (isFirestoreOfflineError(error)) {
+      logFirestoreError(error, OperationType.GET, path);
+      const fallback = loadCachedPlayerProfile(user) || createDefaultProfile(user);
+      saveCachedPlayerProfile(fallback);
+      return { profile: fallback, offlineFallback: true };
+    }
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
 export async function savePlayerProfileToCloud(profile: PlayerProfileData): Promise<void> {
+  saveCachedPlayerProfile(profile);
   if (!auth.currentUser || auth.currentUser.uid !== profile.uid) return;
   const path = `players/${profile.uid}`;
   const ref = doc(db, 'players', profile.uid);
@@ -465,6 +530,30 @@ export async function savePlayerProfileToCloud(profile: PlayerProfileData): Prom
   try {
     await updateDoc(ref, payload);
   } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    if (code === 'not-found') {
+      try {
+        await setDoc(ref, {
+          uid: profile.uid,
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+        return;
+      } catch (createErr) {
+        if (isFirestoreOfflineError(createErr)) {
+          logFirestoreError(createErr, OperationType.CREATE, path);
+          throw createErr;
+        }
+        handleFirestoreError(createErr, OperationType.CREATE, path);
+      }
+    }
+    if (isFirestoreOfflineError(error)) {
+      logFirestoreError(error, OperationType.UPDATE, path);
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -736,6 +825,7 @@ export async function finishCoopRoomMatch(roomId: string): Promise<void> {
 
 export function subscribeOpenCoopRooms(
   onUpdate: (rooms: CoopRoomData[]) => void,
+  onError?: (message: string) => void,
 ): () => void {
   const path = 'rooms';
   const q = query(collection(db, 'rooms'), where('status', '==', 'waiting'), limit(20));
@@ -751,7 +841,10 @@ export function subscribeOpenCoopRooms(
       onUpdate(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      logFirestoreError(error, OperationType.LIST, path);
+      if (onError) {
+        onError(formatFirestoreUserError(error, 'Açık odalar yüklenemedi.'));
+      }
     },
   );
 }
@@ -760,6 +853,7 @@ export function subscribeActiveCoopRoom(
   roomId: string,
   onRoom: (room: CoopRoomData | null) => void,
   onMembers: (members: RoomMemberData[]) => void,
+  onError?: (message: string) => void,
 ): () => void {
   const roomPath = `rooms/${roomId}`;
   const membersPath = `rooms/${roomId}/members`;
@@ -774,7 +868,10 @@ export function subscribeActiveCoopRoom(
       onRoom({ id: snap.id, ...(snap.data() as Omit<CoopRoomData, 'id'>) });
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, roomPath);
+      logFirestoreError(error, OperationType.GET, roomPath);
+      if (onError) {
+        onError(formatFirestoreUserError(error, 'Oda bağlantısı güncellenemedi.'));
+      }
     },
   );
 
@@ -785,7 +882,10 @@ export function subscribeActiveCoopRoom(
       onMembers(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, membersPath);
+      logFirestoreError(error, OperationType.LIST, membersPath);
+      if (onError) {
+        onError(formatFirestoreUserError(error, 'Takım üyeleri güncellenemedi.'));
+      }
     },
   );
 

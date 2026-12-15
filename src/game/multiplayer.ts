@@ -25,6 +25,7 @@ export interface RemoteSquadPlayer {
   helmetTier: number;
   vestTier: number;
   alive: boolean;
+  downed?: boolean;
   skinId?: WeaponSkinId;
   effectId?: BulletEffectId;
   shieldStyleId?: ShieldStyleId;
@@ -69,6 +70,9 @@ export interface MultiplayerCallbacks {
   onRemoteShot?: (shot: RemoteShotEvent) => void;
   onAssistDamage?: (evt: SquadAssistDamageEvent) => void;
   onRoomStart?: (evt: RoomStartEvent) => void;
+  onRemotePing?: (evt: { uid: string; senderName: string; kind: string; x: number; z: number }) => void;
+  onRemoteComm?: (evt: { uid: string; senderName: string; kind: string; message: string }) => void;
+  onRemoteRevive?: (evt: { fromUid: string; reviverName: string; targetUid: string }) => void;
   onConnectionChange?: (connected: boolean) => void;
 }
 
@@ -187,6 +191,27 @@ export class MultiplayerClient {
             playerCount: Number(msg.playerCount) || 1,
             difficultyMult: Number(msg.difficultyMult) || 1.0,
           });
+        } else if (type === 'player:ping') {
+          this.callbacks.onRemotePing?.({
+            uid: String(msg.uid || ''),
+            senderName: String(msg.senderName || 'Operatif'),
+            kind: String(msg.kind || 'enemy'),
+            x: Number(msg.x) || 0,
+            z: Number(msg.z) || 0,
+          });
+        } else if (type === 'player:comm') {
+          this.callbacks.onRemoteComm?.({
+            uid: String(msg.uid || ''),
+            senderName: String(msg.senderName || 'Operatif'),
+            kind: String(msg.kind || 'defend'),
+            message: String(msg.message || ''),
+          });
+        } else if (type === 'player:revive') {
+          this.callbacks.onRemoteRevive?.({
+            fromUid: String(msg.fromUid || ''),
+            reviverName: String(msg.reviverName || 'Operatif'),
+            targetUid: String(msg.targetUid || ''),
+          });
         }
       };
 
@@ -225,6 +250,18 @@ export class MultiplayerClient {
 
   public sendStartMatch(mapId: string): void {
     this.send({ type: 'room:start', mapId });
+  }
+
+  public sendPing(kind: string, x: number, z: number): void {
+    this.send({ type: 'player:ping', kind, x, z });
+  }
+
+  public sendQuickComm(kind: string, message: string): void {
+    this.send({ type: 'player:comm', kind, message });
+  }
+
+  public sendRevive(targetUid: string): void {
+    this.send({ type: 'player:revive', targetUid });
   }
 
   private send(payload: Record<string, unknown>): void {

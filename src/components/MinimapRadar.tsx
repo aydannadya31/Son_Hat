@@ -184,6 +184,28 @@ export const MinimapRadar: React.FC<MinimapRadarProps> = ({ hud }) => {
           ),
         )}
 
+        {/* Deployed Auto-Turrets */}
+        {minimap.turrets?.map((t, idx) => (
+          <polygon
+            key={`tur-${idx}`}
+            points={`${toX(t.x)},${toY(t.z) - 3.2} ${toX(t.x) + 3},${toY(t.z) + 2.4} ${toX(t.x) - 3},${toY(t.z) + 2.4}`}
+            fill="#34d399"
+            stroke="#ecfdf5"
+            strokeWidth={0.6}
+          />
+        ))}
+
+        {/* Tactical Pings */}
+        {minimap.pings?.map((p, idx) => (
+          <polygon
+            key={`png-${idx}`}
+            points={`${toX(p.x)},${toY(p.z) - 3.8} ${toX(p.x) + 3.8},${toY(p.z)} ${toX(p.x)},${toY(p.z) + 3.8} ${toX(p.x) - 3.8},${toY(p.z)}`}
+            fill={p.cssColor}
+            stroke="#ffffff"
+            strokeWidth={0.7}
+          />
+        ))}
+
         {/* Squadmates */}
         {squadMembers.map((m) => (
           <circle
@@ -191,7 +213,7 @@ export const MinimapRadar: React.FC<MinimapRadarProps> = ({ hud }) => {
             cx={toX(m.x)}
             cy={toY(m.z)}
             r={2.8}
-            fill={SQUAD_COLORS[m.slotIndex % SQUAD_COLORS.length]}
+            fill={m.downed ? '#f43f5e' : SQUAD_COLORS[m.slotIndex % SQUAD_COLORS.length]}
             stroke="#0f172a"
             strokeWidth={0.8}
           />

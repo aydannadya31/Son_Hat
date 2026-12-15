@@ -19,6 +19,9 @@ import {
   type ActiveUseAction,
   type AmmoType,
   type ArmorPiece,
+  type AttachmentId,
+  type AttachmentSlot,
+  ATTACHMENT_DEFS,
   type BackpackGear,
   CONSUMABLE_DEFS,
   type ConsumableKind,
@@ -34,8 +37,10 @@ import {
   computeAmmoCounts,
   computeConsumableCounts,
   computeUsedWeight,
+  computeWeaponEffectiveStats,
   createAmmoLootItem,
   createArmorLootItem,
+  createAttachmentLootItem,
   createBackpackGear,
   createBackpackLootItem,
   createConsumableLootItem,
@@ -54,14 +59,12 @@ import {
   type EnemyVisual,
   type EnergyNovaVisual,
   type FieldStationVisual,
-  type GroundLootVisual,
   type PlayerRig,
   type RelayVisual,
   type TacticalDroneVisual,
   createBossGuardianRig,
   createEnergyNovaVisual,
   createFieldStationVisual,
-  createGroundLootVisual,
   createPickupVisual,
   createPlayerRig,
   createRelayVisual,
@@ -69,6 +72,19 @@ import {
   createTacticalDroneVisual,
   createWalkerEnemyVisual,
 } from './models/characters';
+import {
+  type AutoTurretVisual,
+  type MeleeSlashVisual,
+  type OriginalGroundLootVisual,
+  type ParachuteAirdropVisual,
+  type PingBeaconVisual,
+  createAirdropParachuteVisual,
+  createAutoTurretVisual,
+  createEliteEnemyVisual,
+  createMeleeSlashArcVisual,
+  createOriginalGroundLootVisual,
+  createPingBeaconVisual,
+} from './models/lootAndTactical';
 import type { EnvironmentBuild } from './models/environment';
 import {
   MultiplayerClient,
@@ -88,23 +104,42 @@ import {
   type SkillId,
   computeSkillEffects,
 } from './skills';
+import {
+  type MutatorId,
+  OPERATIVE_ROLES,
+  type OperativeRoleId,
+  QUICK_COMMS,
+  type QuickCommId,
+  SUPPLY_CATALOG,
+  type SupplyItemId,
+  WEATHER_EVENT_META,
+  WEEKLY_MUTATORS,
+  type WeatherEventKind,
+  loadSelectedRole,
+  saveSelectedRole,
+} from './tacticalSystems';
 import { createContactShadowTexture } from './textures';
 import type {
   AABB,
   BossState,
+  DamageDirectionIndicator,
   DefeatReason,
   EnemySpawnSpec,
+  EnemyUnitType,
+  FloatingDamageNumber,
   HudSnapshot,
   LevelConfig,
   MissionPhase,
   QualityLevel,
+  QuickCommFeedEntry,
   RelayPromptAction,
   RelayState,
+  TacticalPingHudItem,
 } from './types';
 
 interface ActiveEnemy {
   id: number;
-  type: 'walker' | 'scout';
+  type: EnemyUnitType;
   x: number;
   y: number;
   z: number;
@@ -114,6 +149,7 @@ interface ActiveEnemy {
   fireTimer: number;
   telegraphTimer: number;
   flinchTimer: number;
+  staggerTimer: number;
   strafeDir: number;
   avoidDir: number;
   avoidTimer: number;
@@ -143,6 +179,7 @@ interface ActiveProjectile {
   damage: number;
   relayDamage: number;
   life: number;
+  critBonus?: number;
 }
 
 interface ActivePickup {
@@ -174,8 +211,56 @@ interface ActiveGroundLoot {
   z: number;
   item: InventoryItem;
   isAirdrop: boolean;
-  visual: GroundLootVisual;
+  visual: OriginalGroundLootVisual;
   life: number;
+}
+
+interface ActiveAutoTurret {
+  id: string;
+  x: number;
+  z: number;
+  life: number;
+  maxLife: number;
+  fireTimer: number;
+  flash: number;
+  visual: AutoTurretVisual;
+}
+
+interface ActiveParachuteAirdrop {
+  x: number;
+  y: number;
+  z: number;
+  visual: ParachuteAirdropVisual;
+}
+
+interface ActivePingBeacon {
+  id: string;
+  senderName: string;
+  kind: 'enemy' | 'loot' | 'defend' | 'help';
+  x: number;
+  z: number;
+  life: number;
+  visual: PingBeaconVisual;
+}
+
+interface ActiveFloatingDamage {
+  id: string;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  amount: number;
+  crit: boolean;
+  shielded: boolean;
+  life: number;
+  maxLife: number;
+}
+
+interface ActiveDamageIndicator {
+  id: string;
+  worldX: number;
+  worldZ: number;
+  life: number;
+  maxLife: number;
 }
 
 interface RemoteSquadEntity {
@@ -202,6 +287,7 @@ export interface EngineCallbacks {
   onGameEvent?: (event: GameAchievementEvent) => void;
   onSavedSessionCleared?: () => void;
   onMultiplayerRoomStart?: (mapId: string, playerCount: number) => void;
+  onEndlessComplete?: (data: { score: number; wave: number; kills: number; roleId: OperativeRoleId }) => void;
 }
 
 // Reusable scratch math objects (zero GC allocations in tick loop)
@@ -245,11 +331,15 @@ export class Sector07Engine {
   private bossRig!: BossRig;
   private tacticalDroneVisual!: TacticalDroneVisual;
   private energyNovaVisual!: EnergyNovaVisual;
+  private meleeSlashVisual!: MeleeSlashVisual;
   private shadowTex!: THREE.Texture;
   private maxAniso = 4;
 
   private isSoftwareGl = false;
   private adaptiveDprScale = 1.0;
+  private resolutionScale = 1.0;
+  private showFps = false;
+  private fpsSmoothed = 60;
   private avgFrameMs = 16.6;
   private slowFrameAccum = 0;
   private disposed = false;
@@ -409,6 +499,36 @@ export class Sector07Engine {
   private fieldStations: ActiveFieldStation[] = [];
   private particles: ActiveParticle[] = [];
   private pickupDropCounter = 0;
+
+  // 10 Major Tactical Expansions State
+  private operativeRole: OperativeRoleId = loadSelectedRole();
+  private activeMutator: MutatorId = 'none';
+  private endlessMode = false;
+  private endlessWave = 1;
+  private endlessScore = 0;
+  private matchCredits = 0;
+  private supplyOpen = false;
+  private turrets: ActiveAutoTurret[] = [];
+  private parachuteAirdrops: ActiveParachuteAirdrop[] = [];
+  private pingBeacons: ActivePingBeacon[] = [];
+  private commsLog: Array<{ id: number; sender: string; message: string; cssColor: string; timeLeft: number }> = [];
+  private nextTelemetryId = 1;
+  private floatingDamages: ActiveFloatingDamage[] = [];
+  private damageIndicators: ActiveDamageIndicator[] = [];
+  private weatherEvent: WeatherEventKind = 'clear';
+  private weatherTimer = 0;
+  private weatherCooldown = 48;
+  private slideTimer = 0;
+  private slideCooldown = 0;
+  private slideDirX = 0;
+  private slideDirZ = -1;
+  private meleeCooldown = 0;
+  private meleeAnimTimer = 0;
+  private downedActive = false;
+  private downedTimer = 0;
+  private readonly downedMaxTime = 25;
+  private revivingUid: string | null = null;
+  private reviveProgress = 0;
 
   // Input state
   private keys = new Set<string>();
@@ -574,11 +694,13 @@ export class Sector07Engine {
     this.scene.add(this.bossRig.hazardGroup);
     this.scene.add(this.bossRig.shockwaveRing);
 
-    // Build Skill Tree 3D Tactical Drone & Expanding Energy Nova Shockwave
+    // Build Skill Tree 3D Tactical Drone, Expanding Energy Nova & Melee Slash Arc
     this.tacticalDroneVisual = createTacticalDroneVisual(this.track);
     this.scene.add(this.tacticalDroneVisual.root);
     this.energyNovaVisual = createEnergyNovaVisual(this.track);
     this.scene.add(this.energyNovaVisual.group);
+    this.meleeSlashVisual = createMeleeSlashArcVisual(this.track);
+    this.scene.add(this.meleeSlashVisual.group);
 
     // Build initial Level 1 environment & apply lighting/sky/boss theme
     this.applyLevelEnvironment(this.currentLevel);
@@ -674,7 +796,7 @@ export class Sector07Engine {
       : Math.min(window.devicePixelRatio || 1, preset.maxPixelRatio);
     const ratio = this.isSoftwareGl
       ? 1
-      : Math.max(0.75, baseRatio * this.adaptiveDprScale);
+      : Math.max(0.6, Math.min(2.0, baseRatio * this.adaptiveDprScale * this.resolutionScale));
     this.renderer.setPixelRatio(ratio);
     const shadowsEnabled = !this.isSoftwareGl && preset.shadows;
     this.renderer.shadowMap.enabled = shadowsEnabled;
@@ -735,12 +857,26 @@ export class Sector07Engine {
     if (e.code === 'Tab' || e.code === 'KeyI') {
       if (this.isPlayingPhase() && !this.paused) {
         e.preventDefault();
+        if (this.supplyOpen) this.supplyOpen = false;
         this.toggleInventory();
       }
       return;
     }
 
+    if (e.code === 'KeyB') {
+      if (this.isPlayingPhase() && !this.paused) {
+        e.preventDefault();
+        if (this.inventoryOpen) this.inventoryOpen = false;
+        this.toggleSupplyTerminal();
+      }
+      return;
+    }
+
     if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (this.supplyOpen) {
+        this.setSupplyOpen(false);
+        return;
+      }
       if (this.inventoryOpen) {
         this.setInventoryOpen(false);
         return;
@@ -754,7 +890,7 @@ export class Sector07Engine {
     if (this.paused || !this.isPlayingPhase()) return;
 
     this.sound.unlock();
-    if (!this.inventoryOpen) {
+    if (!this.inventoryOpen && !this.supplyOpen) {
       this.keys.add(e.code);
     }
 
@@ -762,10 +898,17 @@ export class Sector07Engine {
       this.pickupNearestLoot();
       return;
     }
-    if (this.inventoryOpen) return;
+    if (this.inventoryOpen || this.supplyOpen) return;
 
     if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
       this.triggerDash();
+    } else if (e.code === 'ControlLeft' || e.code === 'KeyZ') {
+      e.preventDefault();
+      this.triggerSlide();
+    } else if (e.code === 'KeyG') {
+      this.triggerMeleeSlash();
+    } else if (e.code === 'KeyT') {
+      this.triggerTacticalPing('enemy');
     } else if (e.code === 'KeyE') {
       this.triggerRelayAction();
     } else if (e.code === 'KeyQ') {
@@ -804,7 +947,7 @@ export class Sector07Engine {
   }
 
   private handleMouseDown(e: MouseEvent): void {
-    if (!this.isPlayingPhase() || this.paused || this.inventoryOpen) return;
+    if (!this.isPlayingPhase() || this.paused || this.inventoryOpen || this.supplyOpen) return;
     if (e.button === 2) {
       e.preventDefault();
       this.sound.unlock();
@@ -839,7 +982,7 @@ export class Sector07Engine {
   }
 
   private handleMouseMove(e: MouseEvent): void {
-    if (!this.isPlayingPhase() || this.paused || this.inventoryOpen) return;
+    if (!this.isPlayingPhase() || this.paused || this.inventoryOpen || this.supplyOpen) return;
 
     if (this.pointerLocked) {
       this.applyLookDelta(e.movementX, e.movementY, 0.0024);
@@ -871,6 +1014,7 @@ export class Sector07Engine {
   }
 
   private getPlayerMaxShield(): number {
+    if (this.activeMutator === 'glass_cannon') return 0;
     return (
       MISSION_CONFIG.player.maxShield +
       this.perks.bonusMaxShield +
@@ -1167,17 +1311,48 @@ export class Sector07Engine {
 
   public startGame(): void {
     this.sound.unlock();
+    this.endlessMode = false;
     clearSavedSession();
     this.callbacks.onSavedSessionCleared?.();
     this.resetMission('WAVE1_DEFEND_A');
+    const mutBanner =
+      this.activeMutator !== 'none'
+        ? ` · Operasyon: ${WEEKLY_MUTATORS[this.activeMutator].title}`
+        : '';
     this.setBanner(
-      `${this.currentLevel.name}: A halkasında kalıp röleyi şarj et, makineleri püskürt.`,
+      `${this.currentLevel.name}${mutBanner}: A halkasında kalıp röleyi şarj et, makineleri püskürt.`,
       4.5,
     );
     this.emitHud();
   }
 
+  public startEndlessMode(): void {
+    this.sound.unlock();
+    this.endlessMode = true;
+    this.endlessWave = 1;
+    this.endlessScore = 0;
+    clearSavedSession();
+    this.callbacks.onSavedSessionCleared?.();
+    this.resetMission('STAGE_COMBAT');
+    this.relayState = 'DEPLOYED_B';
+    this.relayX = this.currentLevel.sockets.B.x;
+    this.relayZ = this.currentLevel.sockets.B.z;
+    this.detachRelayToGround(this.relayX, this.relayZ);
+    this.currentStage = 1;
+    this.spawnInitialMapLoot();
+    this.queueSpawns(this.buildEndlessWaveSpawns(1));
+    this.setBanner(
+      `Sonsuz Hayatta Kalma Başladı · ${this.currentLevel.name} · Dalga 1`,
+      4.6,
+    );
+    this.emitHud();
+  }
+
   public restartGame(): void {
+    if (this.endlessMode) {
+      this.startEndlessMode();
+      return;
+    }
     this.sound.unlock();
     clearSavedSession();
     this.callbacks.onSavedSessionCleared?.();
@@ -1190,6 +1365,7 @@ export class Sector07Engine {
     const next = getLevelById(levelId);
     const changed = next.id !== this.currentLevel.id;
     this.currentLevel = next;
+    this.endlessMode = false;
     if (changed) {
       this.applyLevelEnvironment(next);
     }
@@ -1204,6 +1380,250 @@ export class Sector07Engine {
       );
     } else {
       this.resetMission('READY');
+    }
+    this.emitHud();
+  }
+
+  public setOperativeRole(roleId: OperativeRoleId): void {
+    this.operativeRole = roleId;
+    saveSelectedRole(roleId);
+    this.setBanner(`Operatif Rolü: ${OPERATIVE_ROLES[roleId].name} aktif!`, 2.6);
+    this.emitHud();
+  }
+
+  public setActiveMutator(mutId: MutatorId): void {
+    this.activeMutator = mutId;
+    const def = WEEKLY_MUTATORS[mutId];
+    this.setBanner(
+      mutId === 'none'
+        ? 'Standart operasyon kurallarına dönüldü.'
+        : `Haftalık Operasyon seçildi: ${def.title}`,
+      2.8,
+    );
+    this.emitHud();
+  }
+
+  public toggleMusicMute(): void {
+    this.sound.setMusicMuted(!this.sound.isMusicMuted());
+    this.emitHud();
+  }
+
+  public toggleShowFps(): void {
+    this.showFps = !this.showFps;
+    this.emitHud();
+  }
+
+  public setResolutionScale(scale: number): void {
+    this.resolutionScale = THREE.MathUtils.clamp(Number(scale.toFixed(2)), 0.6, 1.25);
+    this.applyRendererQuality();
+    this.emitHud();
+  }
+
+  public toggleSupplyTerminal(): void {
+    this.setSupplyOpen(!this.supplyOpen);
+  }
+
+  public setSupplyOpen(open: boolean): void {
+    if (!this.isPlayingPhase() && open) return;
+    this.supplyOpen = open;
+    if (open) {
+      this.inventoryOpen = false;
+      this.clearAllInputs();
+      if (document.pointerLockElement === this.renderer?.domElement) {
+        try {
+          document.exitPointerLock?.();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.emitHud();
+  }
+
+  public purchaseSupplyItem(itemId: SupplyItemId): void {
+    if (!this.isPlayingPhase() || this.paused) return;
+    const def = SUPPLY_CATALOG.find((s) => s.id === itemId);
+    if (!def) return;
+    const turretDiscount = this.operativeRole === 'engineer' ? 0.25 : 0;
+    const effectiveCost =
+      itemId === 'auto_turret'
+        ? Math.round(def.cost * (1 - turretDiscount))
+        : def.cost;
+
+    if (this.matchCredits < effectiveCost) {
+      this.setBanner(`Yetersiz Maç Kredisi (${effectiveCost} Gerekli).`, 2.2);
+      this.emitHud();
+      return;
+    }
+
+    if (itemId === 'auto_turret') {
+      if (this.turrets.length >= 2) {
+        this.setBanner('Aynı anda en fazla 2 Otomatik Taret kurulabilir.', 2.2);
+        this.emitHud();
+        return;
+      }
+      this.matchCredits -= effectiveCost;
+      this.deployAutoTurret();
+      this.sound.playSupplyBuy();
+      this.setBanner('Otomatik Savunma Tareti konuşlandırıldı!', 2.6);
+      this.emitHud();
+      return;
+    }
+
+    this.matchCredits -= effectiveCost;
+    this.sound.playSupplyBuy();
+
+    if (itemId === 'ammo_pack') {
+      const active = this.getActiveWeapon();
+      const ammoType = WEAPON_DEFS[active.weaponId].ammoType;
+      const qty = ammoType === 'energy_cell' ? 90 : ammoType === 'plasma_shell' ? 24 : 28;
+      this.addItemToBag(createAmmoLootItem(ammoType, qty));
+      this.setBanner(`Cephane Paketi teslim edildi (+${qty} mermi)!`, 2.2);
+    } else if (itemId === 'med_bundle') {
+      this.addItemToBag(createConsumableLootItem('medkit', 1));
+      this.addItemToBag(createConsumableLootItem('energy_drink', 2));
+      this.setBanner('Saha Tıbbi Seti çantana eklendi!', 2.2);
+    } else if (itemId === 'armor_kit') {
+      const nextTier: GearTier = Math.min(3, Math.max(this.vest?.tier ?? 1, 1) + 1) as GearTier;
+      this.helmet = createHelmetGear(nextTier);
+      this.vest = createVestGear(nextTier);
+      this.setBanner(`Zırhlar onarıldı ve Seviye ${nextTier} yükseltildi!`, 2.4);
+    } else if (itemId === 'airdrop_flare') {
+      this.spawnParachuteAirdrop(this.playerX, this.playerZ - 4.5);
+      this.setBanner('İkmal İşaret Fişeği ateşlendi! Paraşütlü ikmal iniyor.', 3.2);
+    }
+    this.callbacks.onGameEvent?.({ type: 'inventory_changed' });
+    this.emitHud();
+  }
+
+  public triggerSlide(): void {
+    if (!this.isPlayingPhase() || this.paused || this.inventoryOpen || this.supplyOpen) return;
+    if (this.relayState === 'CARRIED' || this.downedActive) return;
+    if (this.slideCooldown > 0 || this.slideTimer > 0) return;
+
+    const move = this.getDesiredMoveWorld();
+    if (move.len > 0.1) {
+      this.slideDirX = move.x / move.len;
+      this.slideDirZ = move.z / move.len;
+    } else {
+      this.slideDirX = -Math.sin(this.camYaw);
+      this.slideDirZ = -Math.cos(this.camYaw);
+    }
+    this.slideTimer = 0.42;
+    const mutCdMult = this.activeMutator === 'hyper_swarm' ? 0.65 : 1.0;
+    this.slideCooldown = 3.2 * mutCdMult;
+    this.sound.playSlide();
+    this.spawnImpactSparks(this.playerX, 0.2, this.playerZ, 'blue', 6);
+  }
+
+  public triggerMeleeSlash(): void {
+    if (!this.isPlayingPhase() || this.paused || this.inventoryOpen || this.supplyOpen) return;
+    if (this.relayState === 'CARRIED' || this.downedActive) return;
+    if (this.meleeCooldown > 0) return;
+
+    const mutCdMult = this.activeMutator === 'hyper_swarm' ? 0.65 : 1.0;
+    this.meleeCooldown = 1.65 * mutCdMult;
+    this.meleeAnimTimer = 0.28;
+    this.sound.playMeleeSlash();
+    this.cameraRecoil = Math.max(this.cameraRecoil, 0.16);
+
+    const fwdX = -Math.sin(this.camYaw);
+    const fwdZ = -Math.cos(this.camYaw);
+    this.meleeSlashVisual.group.position.set(this.playerX, 1.12, this.playerZ);
+    this.meleeSlashVisual.group.rotation.y = this.camYaw;
+    this.meleeSlashVisual.updateProgress(0.05);
+
+    const role = OPERATIVE_ROLES[this.operativeRole];
+    const baseMeleeDmg = Math.round(
+      78 *
+        this.perks.damageMult *
+        this.upgradeBonuses.damageMult *
+        role.damageMult *
+        (this.activeMutator === 'glass_cannon' ? 1.85 : 1),
+    );
+    const arena = this.currentLevel.arena;
+    let hits = 0;
+
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      const dx = e.x - this.playerX;
+      const dz = e.z - this.playerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 3.55) continue;
+      const dot = dist > 0.01 ? (dx / dist) * fwdX + (dz / dist) * fwdZ : 1;
+      if (dot < -0.15) continue;
+      hits += 1;
+      // Stagger & break riot shields!
+      e.staggerTimer = 3.6;
+      e.fireTimer = Math.max(e.fireTimer, 1.8);
+      const pushDist = 2.4;
+      const nx = THREE.MathUtils.clamp(e.x + (dx / (dist || 1)) * pushDist, arena.minX + 1.2, arena.maxX - 1.2);
+      const nz = THREE.MathUtils.clamp(e.z + (dz / (dist || 1)) * pushDist, arena.minZ + 1.2, arena.maxZ - 1.2);
+      e.x = nx;
+      e.z = nz;
+      e.visual.root.position.set(e.x, 0, e.z);
+      this.spawnImpactSparks(e.x, 1.15, e.z, 'blue', 10);
+      this.damageEnemy(i, baseMeleeDmg, { bypassShield: true, forceCrit: e.type === 'shield_heavy' });
+    }
+
+    if (this.phase === 'BOSS' && this.bossState !== 'DEFEATED') {
+      const bdist = Math.hypot(this.bossX - this.playerX, this.bossZ - this.playerZ);
+      if (bdist <= 5.2) {
+        hits += 1;
+        const bossDmg = Math.round(baseMeleeDmg * (this.bossState === 'VULNERABLE' ? 1.4 : 0.65));
+        this.bossHp = Math.max(0, this.bossHp - bossDmg);
+        this.bossFlinch = 0.7;
+        this.pushFloatingDamage(this.bossX, 3.6, this.bossZ, bossDmg, this.bossState === 'VULNERABLE', false);
+        this.spawnImpactSparks(this.bossX, 2.4, this.bossZ, 'gold', 10);
+        if (this.bossHp <= 0) this.onBossDefeated();
+      }
+    }
+
+    if (hits > 0) {
+      this.setBanner(`Enerji Bıçağı Darbesi! ${hits} hedef sarsıldı ve kalkanlar kırıldı.`, 1.8);
+    }
+    this.emitHud();
+  }
+
+  public triggerTacticalPing(kind: 'enemy' | 'loot' | 'defend' | 'help' = 'enemy'): void {
+    if (!this.isPlayingPhase() || this.paused) return;
+    this.camera.getWorldDirection(_camDir);
+    _rayOrigin.copy(this.camera.position);
+    let hitX = this.playerX - Math.sin(this.camYaw) * 14;
+    let hitZ = this.playerZ - Math.cos(this.camYaw) * 14;
+    for (let t = 2; t <= 48; t += 0.9) {
+      const px = _rayOrigin.x + _camDir.x * t;
+      const py = _rayOrigin.y + _camDir.y * t;
+      const pz = _rayOrigin.z + _camDir.z * t;
+      if (py <= 0.1) {
+        hitX = px;
+        hitZ = pz;
+        break;
+      }
+    }
+    const a = this.currentLevel.arena;
+    hitX = THREE.MathUtils.clamp(hitX, a.minX + 1.5, a.maxX - 1.5);
+    hitZ = THREE.MathUtils.clamp(hitZ, a.minZ + 1.5, a.maxZ - 1.5);
+
+    this.spawnPingBeacon(this.localDisplayName || 'Operatif', kind, hitX, hitZ);
+    this.sound.playPing();
+    if (this.multiplayerActive && this.multiplayerClient?.isConnected()) {
+      this.multiplayerClient.sendPing(kind, Number(hitX.toFixed(1)), Number(hitZ.toFixed(1)));
+    }
+    this.emitHud();
+  }
+
+  public sendQuickComm(commId: QuickCommId): void {
+    if (!this.isPlayingPhase() || this.paused) return;
+    const def = QUICK_COMMS.find((c) => c.id === commId);
+    if (!def) return;
+    this.pushCommLog(this.localDisplayName || 'Operatif', def.text, def.cssColor);
+    this.sound.playPing();
+    if (this.multiplayerActive && this.multiplayerClient?.isConnected()) {
+      this.multiplayerClient.sendQuickComm(commId, def.text);
+    }
+    if (commId === 'help') {
+      this.spawnPingBeacon(this.localDisplayName || 'Operatif', 'help', this.playerX, this.playerZ);
     }
     this.emitHud();
   }
@@ -1384,18 +1804,23 @@ export class Sector07Engine {
 
     // Restore surviving enemies
     for (const savedEnemy of session.activeEnemies || []) {
-      const isScout = savedEnemy.type === 'scout';
-      const cfg = isScout ? MISSION_CONFIG.enemies.scout : MISSION_CONFIG.enemies.walker;
-      const visual = isScout
-        ? createScoutSphereVisual(this.shadowTex, this.track)
-        : createWalkerEnemyVisual(this.shadowTex, this.track);
+      const isHover = savedEnemy.type === 'scout' || savedEnemy.type === 'repair_drone';
+      const cfg = isHover ? MISSION_CONFIG.enemies.scout : MISSION_CONFIG.enemies.walker;
+      const visual =
+        savedEnemy.type === 'exploder' ||
+        savedEnemy.type === 'shield_heavy' ||
+        savedEnemy.type === 'repair_drone'
+          ? createEliteEnemyVisual(savedEnemy.type, this.shadowTex, this.track)
+          : savedEnemy.type === 'scout'
+            ? createScoutSphereVisual(this.shadowTex, this.track)
+            : createWalkerEnemyVisual(this.shadowTex, this.track);
       visual.root.position.set(savedEnemy.x, 0, savedEnemy.z);
       this.scene.add(visual.root);
       this.enemies.push({
         id: this.nextEnemyId++,
         type: savedEnemy.type,
         x: savedEnemy.x,
-        y: isScout ? MISSION_CONFIG.enemies.scout.hoverHeight : 0,
+        y: isHover ? MISSION_CONFIG.enemies.scout.hoverHeight : 0,
         z: savedEnemy.z,
         hp: Math.max(1, savedEnemy.hp),
         maxHp: Math.max(1, savedEnemy.maxHp),
@@ -1403,6 +1828,7 @@ export class Sector07Engine {
         fireTimer: 0.9 + Math.random() * 0.8,
         telegraphTimer: 0,
         flinchTimer: 0,
+        staggerTimer: 0,
         strafeDir: Math.random() > 0.5 ? 1 : -1,
         avoidDir: savedEnemy.x >= 0 ? -1 : 1,
         avoidTimer: 0,
@@ -1667,7 +2093,8 @@ export class Sector07Engine {
     if (!this.isPlayingPhase() || this.paused || this.reloadTimer > 0) return;
     const active = this.getActiveWeapon();
     const def = WEAPON_DEFS[active.weaponId];
-    if (active.ammoInMag >= def.magSize) return;
+    const eff = computeWeaponEffectiveStats(active);
+    if (active.ammoInMag >= eff.magSize) return;
     const reserve = this.getAmmoCount(def.ammoType);
     if (reserve <= 0) {
       this.setBanner(`${def.shortName} için cephane tükendi — yerden mermi topla!`, 2.0);
@@ -1675,7 +2102,7 @@ export class Sector07Engine {
       return;
     }
     this.activeUse = null;
-    const reloadSecs = def.reloadTime * this.skillEffects.passiveReloadMult;
+    const reloadSecs = eff.reloadTime * this.skillEffects.passiveReloadMult;
     this.reloadDuration = reloadSecs;
     this.reloadTimer = reloadSecs;
     this.sound.playReload();
@@ -1748,7 +2175,7 @@ export class Sector07Engine {
 
   private spawnGroundLootItem(x: number, z: number, item: InventoryItem, isAirdrop = false): void {
     const pos = this.findClearSpawnPoint(x, z, isAirdrop ? 1.1 : 0.72);
-    const visual = createGroundLootVisual(item.category, item.tier, isAirdrop);
+    const visual = createOriginalGroundLootVisual(item, isAirdrop);
     visual.group.position.set(pos.x, 0, pos.z);
     this.scene.add(visual.group);
     this.groundLoot.push({
@@ -2032,7 +2459,36 @@ export class Sector07Engine {
       this.sound.playLootPickup(true);
       this.callbacks.onGameEvent?.({ type: 'inventory_changed' });
       this.emitHud();
+    } else if (item.category === 'attachment' && item.attachmentId) {
+      const attDef = ATTACHMENT_DEFS[item.attachmentId];
+      const active = this.getActiveWeapon();
+      if (!active.attachments) active.attachments = {};
+      const oldAttId = active.attachments[attDef.slot];
+      active.attachments[attDef.slot] = item.attachmentId;
+      this.bagItems.splice(idx, 1);
+      if (oldAttId) {
+        this.bagItems.push(createAttachmentLootItem(oldAttId));
+      }
+      this.sound.playLootPickup(true);
+      this.setBanner(`${WEAPON_DEFS[active.weaponId].shortName} üzerine ${attDef.name} takıldı!`, 2.2);
+      this.callbacks.onGameEvent?.({ type: 'inventory_changed' });
+      this.emitHud();
     }
+  }
+
+  public detachWeaponAttachment(slot: 0 | 1, attSlot: AttachmentSlot): void {
+    const w = this.weaponSlots[slot];
+    if (!w || !w.attachments) return;
+    const attId = w.attachments[attSlot];
+    if (!attId) return;
+    const lootItem = createAttachmentLootItem(attId);
+    if (!this.addItemToBag(lootItem)) {
+      this.spawnGroundLootItem(this.playerX + 0.6, this.playerZ + 0.6, lootItem, false);
+    }
+    delete w.attachments[attSlot];
+    this.sound.playWeaponSwitch();
+    this.callbacks.onGameEvent?.({ type: 'inventory_changed' });
+    this.emitHud();
   }
 
   public dropInventoryItem(itemId: string): void {
@@ -2107,6 +2563,32 @@ export class Sector07Engine {
       onRoomStart: (evt) => {
         this.difficultyScaling = computeDifficultyScaling(evt.playerCount);
         this.callbacks.onMultiplayerRoomStart?.(evt.mapId, evt.playerCount);
+      },
+      onRemotePing: (evt) => {
+        if (evt.uid === this.localUid) return;
+        const safeKind: 'enemy' | 'loot' | 'defend' | 'help' =
+          evt.kind === 'loot' || evt.kind === 'defend' || evt.kind === 'help' ? evt.kind : 'enemy';
+        this.spawnPingBeacon(evt.senderName, safeKind, evt.x, evt.z);
+        this.sound.playPing();
+        this.emitHud();
+      },
+      onRemoteComm: (evt) => {
+        if (evt.uid === this.localUid) return;
+        const commDef = QUICK_COMMS.find((c) => c.kind === evt.kind);
+        this.pushCommLog(evt.senderName, evt.message, commDef?.cssColor || '#38bdf8');
+        this.sound.playPing();
+        this.emitHud();
+      },
+      onRemoteRevive: (evt) => {
+        if (evt.targetUid === this.localUid && this.downedActive) {
+          this.downedActive = false;
+          this.downedTimer = 0;
+          this.playerHp = Math.round(this.getPlayerMaxHp() * 0.55);
+          this.playerShield = Math.round(this.getPlayerMaxShield() * 0.4);
+          this.sound.playPickup();
+          this.setBanner(`${evt.reviverName} seni ayağa kaldırdı!`, 3.2);
+          this.emitHud();
+        }
       },
     });
 
@@ -2279,6 +2761,7 @@ export class Sector07Engine {
           helmetTier: this.helmet?.tier ?? 0,
           vestTier: this.vest?.tier ?? 0,
           alive: this.playerHp > 0 && this.phase !== 'DEFEAT',
+          downed: this.downedActive,
           skinId: this.loadout.skinId,
           effectId: this.loadout.effectId,
           shieldStyleId: this.loadout.shieldStyleId,
@@ -2329,40 +2812,37 @@ export class Sector07Engine {
     for (const s of spots) {
       this.spawnGroundLootItem(s.x, s.z, s.item, Boolean(s.airdrop));
     }
+    // Spawn 2 initial PUBG weapon attachments on the map
+    const initAtts: AttachmentId[] = ['extended_mag', 'compensator', 'holo_sight', 'laser_grip'];
+    const a1 = initAtts[Math.floor(Math.random() * initAtts.length)];
+    const a2 = initAtts[(initAtts.indexOf(a1) + 1) % initAtts.length];
+    this.spawnGroundLootItem(-2.8, this.currentLevel.sockets.A.z - 5.5, createAttachmentLootItem(a1), false);
+    this.spawnGroundLootItem(2.8, this.currentLevel.sockets.B.z + 4.5, createAttachmentLootItem(a2), false);
   }
 
   private spawnAirdropSupplyCrate(): void {
     const bz = this.currentLevel.sockets.B.z;
-    const tier: GearTier = this.currentStage >= 6 ? 3 : 2;
-    const pool: InventoryItem[] = [
-      createArmorLootItem('helmet', tier),
-      createArmorLootItem('vest', tier),
-      createShieldCoreLootItem(tier),
-      createBackpackLootItem(tier),
-      createWeaponLootItem('dmr_sniper'),
-      createConsumableLootItem('adrenaline', 1),
-    ];
-    const picked = pool[Math.floor(Math.random() * pool.length)];
-    this.spawnGroundLootItem(0, bz - 7.5, picked, true);
-    this.spawnGroundLootItem(1.6, bz - 7.5, createAmmoLootItem('heavy_core', 14), false);
-    this.spawnGroundLootItem(-1.6, bz - 7.5, createConsumableLootItem('medkit', 1), false);
+    this.spawnParachuteAirdrop(0, bz - 7.5);
   }
 
   private maybeDropEnemyLoot(x: number, z: number): void {
     if (this.groundLoot.length >= 26) return;
     const r = Math.random();
-    if (r > 0.58) return; // 58% chance for tactical PUBG drop
+    if (r > 0.64) return; // 64% chance for tactical PUBG original 3D drop
 
     let item: InventoryItem;
-    if (r < 0.22) {
+    if (r < 0.2) {
       const active = this.getActiveWeapon();
       const ammoType = WEAPON_DEFS[active.weaponId].ammoType;
       item = createAmmoLootItem(ammoType);
-    } else if (r < 0.34) {
+    } else if (r < 0.31) {
       item = createConsumableLootItem(Math.random() > 0.45 ? 'energy_drink' : 'bandage', 1);
-    } else if (r < 0.44) {
+    } else if (r < 0.41) {
       item = createConsumableLootItem(Math.random() > 0.45 ? 'shield_cell' : 'medkit', 1);
-    } else if (r < 0.51) {
+    } else if (r < 0.5) {
+      const atts: AttachmentId[] = ['extended_mag', 'compensator', 'holo_sight', 'laser_grip'];
+      item = createAttachmentLootItem(atts[Math.floor(Math.random() * atts.length)]);
+    } else if (r < 0.57) {
       const tier: GearTier = this.currentStage >= 6 ? 3 : this.currentStage >= 3 ? 2 : 1;
       item = createArmorLootItem(Math.random() > 0.5 ? 'vest' : 'helmet', tier);
     } else {
@@ -2397,6 +2877,7 @@ export class Sector07Engine {
     this.defeatReason = 'NONE';
     this.paused = false;
     this.inventoryOpen = false;
+    this.supplyOpen = false;
     this.missionTime = 0;
     this.tookHealthDamage = false;
     this.currentStage = 1;
@@ -2408,12 +2889,37 @@ export class Sector07Engine {
     this.statusBanner = '';
     this.statusBannerTimer = 0;
     this.pickupDropCounter = 0;
+    this.matchCredits = targetPhase === 'READY' ? 0 : 90;
+    this.weatherEvent = 'clear';
+    this.weatherTimer = 0;
+    this.weatherCooldown = 44;
+    this.slideTimer = 0;
+    this.slideCooldown = 0;
+    this.meleeCooldown = 0;
+    this.meleeAnimTimer = 0;
+    this.downedActive = false;
+    this.downedTimer = 0;
+    this.revivingUid = null;
+    this.reviveProgress = 0;
+    if (this.meleeSlashVisual) {
+      this.meleeSlashVisual.group.visible = false;
+    }
 
     // Restore persistent cloud inventory (or default starting PUBG kit)
     if (this.cloudInventoryBaseline) {
       this.restoreInventoryState(this.cloudInventoryBaseline);
-    } else if (targetPhase === 'WAVE1_DEFEND_A' && !this.weaponSlots[0] && !this.weaponSlots[1]) {
+    } else if (targetPhase !== 'READY' && !this.weaponSlots[0] && !this.weaponSlots[1]) {
       this.restoreInventoryState(createInitialInventoryState());
+    }
+    // Mutator: Shotgun Blitz starting loadout override
+    if (targetPhase !== 'READY' && this.activeMutator === 'shotgun_blitz') {
+      this.weaponSlots[0] = {
+        uid: nextLootUid('mut_sg'),
+        weaponId: 'shotgun_scatter',
+        ammoInMag: WEAPON_DEFS.shotgun_scatter.magSize,
+      };
+      this.activeWeaponSlot = 0;
+      this.addItemToBag(createAmmoLootItem('plasma_shell', 32));
     }
     this.playerEnergy = 35;
     this.reloadTimer = 0;
@@ -2475,8 +2981,9 @@ export class Sector07Engine {
     this.wave1ChargeAnnounced = false;
     this.detachRelayToGround(this.relayX, this.relayZ);
 
-    // Boss reset on far horizon (respecting massive labyrinth arena depth!)
+    // Boss reset on far horizon (respecting massive labyrinth arena depth & Twin Boss mutator!)
     const isLabyrinth = this.currentLevel.biome === 'labyrinth';
+    const bossMutMult = this.activeMutator === 'twin_boss' ? 1.45 : 1.0;
     this.bossState = 'IDLE_HORIZON';
     this.bossX = MISSION_CONFIG.enemies.boss.startX;
     this.bossZ = isLabyrinth
@@ -2485,7 +2992,8 @@ export class Sector07Engine {
     this.bossHp = Math.round(
       MISSION_CONFIG.enemies.boss.maxHp *
         this.currentLevel.modifiers.bossHpMult *
-        this.difficultyScaling.bossHpMult,
+        this.difficultyScaling.bossHpMult *
+        bossMutMult,
     );
     this.bossStateTimer = 0;
     this.bossFlinch = 0;
@@ -2539,6 +3047,28 @@ export class Sector07Engine {
       this.scene.remove(pt.mesh);
     }
     this.particles = [];
+
+    for (const t of this.turrets) {
+      this.scene.remove(t.visual.root);
+      t.visual.dispose();
+    }
+    this.turrets = [];
+
+    for (const ad of this.parachuteAirdrops) {
+      this.scene.remove(ad.visual.root);
+      ad.visual.dispose();
+    }
+    this.parachuteAirdrops = [];
+
+    for (const pb of this.pingBeacons) {
+      this.scene.remove(pb.visual.root);
+      pb.visual.dispose();
+    }
+    this.pingBeacons = [];
+
+    this.floatingDamages = [];
+    this.damageIndicators = [];
+    this.commsLog = [];
   }
 
   private queueSpawns(list: EnemySpawnSpec[]): void {
@@ -2692,9 +3222,20 @@ export class Sector07Engine {
     this.lastTimestamp = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.08);
     this.elapsedTotal += dt;
+    if (rawDt > 0.002 && rawDt < 0.5) {
+      const instFps = 1 / rawDt;
+      this.fpsSmoothed = this.fpsSmoothed * 0.9 + instFps * 0.1;
+    }
 
     if (this.isPlayingPhase() && !this.paused) {
       this.updateGameplay(dt);
+      const musicLevel =
+        this.phase === 'BOSS'
+          ? 'boss'
+          : this.enemies.length > 0 || this.pendingSpawns.length > 0
+            ? 'combat'
+            : 'calm';
+      this.sound.setMusicIntensity(musicLevel);
       // Silent adaptive DPR guard keeps frame times smooth on integrated GPUs without UI clutter
       if (!this.isSoftwareGl && rawDt > 0 && rawDt < 0.25) {
         this.avgFrameMs = this.avgFrameMs * 0.92 + rawDt * 1000 * 0.08;
@@ -2714,6 +3255,7 @@ export class Sector07Engine {
         }
       }
     } else {
+      this.sound.setMusicIntensity('off');
       this.updateAmbientIdle(dt);
     }
 
@@ -2780,25 +3322,42 @@ export class Sector07Engine {
     if (this.fireCooldown > 0) this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     if (this.fireRecoil > 0) this.fireRecoil = Math.max(0, this.fireRecoil - dt * 6.5);
     if (this.dashCooldown > 0) this.dashCooldown = Math.max(0, this.dashCooldown - dt);
+    if (this.slideCooldown > 0) this.slideCooldown = Math.max(0, this.slideCooldown - dt);
+    if (this.meleeCooldown > 0) this.meleeCooldown = Math.max(0, this.meleeCooldown - dt);
     if (this.cameraRecoil > 0) this.cameraRecoil = Math.max(0, this.cameraRecoil - dt * 8.0);
+    if (this.meleeAnimTimer > 0) {
+      this.meleeAnimTimer = Math.max(0, this.meleeAnimTimer - dt);
+      const progress = 1 - this.meleeAnimTimer / 0.28;
+      this.meleeSlashVisual.group.position.set(this.playerX, 1.12, this.playerZ);
+      this.meleeSlashVisual.updateProgress(progress);
+      if (this.meleeAnimTimer === 0) {
+        this.meleeSlashVisual.group.visible = false;
+      }
+    }
 
-    // 0. PUBG Energy Boost Gauge (regenerates HP & grants +12% movement speed at >=60 Energy)
-    if (this.playerEnergy > 0) {
+    const role = OPERATIVE_ROLES[this.operativeRole];
+
+    // 0. PUBG Energy Boost Gauge + Medic Passive Regen
+    if (this.playerEnergy > 0 && !this.downedActive) {
       this.playerEnergy = Math.max(0, this.playerEnergy - 1.2 * dt);
       const hpRegenRate = this.playerEnergy >= 50 ? 4.8 : 2.4;
       if (this.playerHp < this.getPlayerMaxHp()) {
         this.playerHp = Math.min(this.getPlayerMaxHp(), this.playerHp + hpRegenRate * dt);
       }
     }
+    if (role.passiveSquadRegenPerSec > 0 && !this.downedActive && this.playerHp < this.getPlayerMaxHp()) {
+      this.playerHp = Math.min(this.getPlayerMaxHp(), this.playerHp + role.passiveSquadRegenPerSec * dt);
+    }
     const energySpeedMult = this.playerEnergy >= 60 ? 1.12 : 1.0;
 
-    // 0b. Active Reload Timer
+    // 0b. Active Reload Timer (using attachment-enhanced effective mag size!)
     if (this.reloadTimer > 0) {
       this.reloadTimer = Math.max(0, this.reloadTimer - dt);
       if (this.reloadTimer === 0) {
         const active = this.getActiveWeapon();
         const def = WEAPON_DEFS[active.weaponId];
-        const needed = Math.max(0, def.magSize - active.ammoInMag);
+        const eff = computeWeaponEffectiveStats(active);
+        const needed = Math.max(0, eff.magSize - active.ammoInMag);
         if (needed > 0) {
           const loaded = this.consumeAmmo(def.ammoType, needed);
           active.ammoInMag += loaded;
@@ -2808,9 +3367,13 @@ export class Sector07Engine {
       }
     }
 
-    // 0c. Active Timed Consumable Use Bar
+    // 0c. Active Timed Consumable Use Bar (Medic heals faster!)
     if (this.activeUse) {
-      this.activeUse.elapsed += dt;
+      const healSpeedBoost =
+        this.activeUse.kind === 'medkit' || this.activeUse.kind === 'bandage'
+          ? role.healSpeedMult
+          : 1.0;
+      this.activeUse.elapsed += dt * healSpeedBoost;
       if (this.activeUse.elapsed >= this.activeUse.duration) {
         const finishedKind = this.activeUse.kind;
         this.activeUse = null;
@@ -2818,15 +3381,31 @@ export class Sector07Engine {
       }
     }
 
-    // 1. Player Movement & Dash (with Biome Speed, Cloud Agility Upgrade & Energy Speed Boost)
+    // 0d. Co-op Downed Bleedout & Revive Handling
+    if (this.downedActive) {
+      this.downedTimer = Math.max(0, this.downedTimer - dt);
+      if (this.downedTimer <= 0) {
+        this.downedActive = false;
+        this.triggerDefeat('PLAYER_DOWN');
+        return;
+      }
+    } else {
+      this.updateCoopRevive(dt);
+    }
+
+    // 1. Player Movement, Dash & Tactical Slide
     const isCarrying = this.relayState === 'CARRIED';
     const mods = this.currentLevel.modifiers;
+    const mutSpeedMult = this.activeMutator === 'shotgun_blitz' ? 1.12 : 1.0;
     const totalSpeedMult =
       mods.moveSpeedMult *
       this.upgradeBonuses.moveSpeedMult *
       energySpeedMult *
+      role.moveSpeedMult *
+      mutSpeedMult *
       (this.overdriveActiveTimer > 0 ? this.skillEffects.overdriveSpeedMult : 1.0) *
-      (this.activeUse ? 0.55 : 1.0);
+      (this.activeUse ? 0.55 : 1.0) *
+      (this.downedActive ? 0.28 : 1.0);
     let moveSpeedRatio = 0;
     let strafeRatio = 0;
 
@@ -2837,7 +3416,15 @@ export class Sector07Engine {
       this.playerVelX = 0;
       this.playerVelZ = 0;
       moveSpeedRatio = 1.2;
-    } else if (!this.inventoryOpen) {
+    } else if (this.slideTimer > 0) {
+      this.slideTimer = Math.max(0, this.slideTimer - dt);
+      const slideFactor = 0.55 + (this.slideTimer / 0.42) * 0.85;
+      const step = MISSION_CONFIG.player.walkSpeed * 1.95 * slideFactor * totalSpeedMult * dt;
+      this.moveCircleWithCollisions(this.slideDirX * step, this.slideDirZ * step);
+      this.playerVelX = 0;
+      this.playerVelZ = 0;
+      moveSpeedRatio = 1.1;
+    } else if (!this.inventoryOpen && !this.supplyOpen) {
       const move = this.getDesiredMoveWorld();
       const baseSpeed =
         MISSION_CONFIG.player.walkSpeed *
@@ -2845,7 +3432,6 @@ export class Sector07Engine {
         (isCarrying ? MISSION_CONFIG.player.carrySpeedMultiplier : 1);
 
       if (mods.lowFriction) {
-        // Arctic slippery ice glide with controlled responsive damping
         const factor = move.len > 0.05 ? Math.min(1, move.len) : 0;
         const targetVx = factor > 0 ? (move.x / move.len) * baseSpeed * factor : 0;
         const targetVz = factor > 0 ? (move.z / move.len) * baseSpeed * factor : 0;
@@ -2882,9 +3468,11 @@ export class Sector07Engine {
       this.relayZ = this.playerZ;
     }
 
-    // 2. Player Firing (KeyF reserved for Ground Loot Pickup; firing disabled while carrying relay or inventory open!)
+    // 2. Player Firing (disabled while carrying relay, downed, inventory or supply open!)
     const wantsFire =
       !this.inventoryOpen &&
+      !this.supplyOpen &&
+      !this.downedActive &&
       (this.touchFiring ||
         this.keys.has('Space') ||
         (this.mouseDown && (this.pointerLocked || !this.dragMoved)));
@@ -2892,13 +3480,13 @@ export class Sector07Engine {
       this.firePlayerWeapon();
     }
 
-    // 3. Relay Charging Logic (fills ONLY when deployed & player inside blue ring)
+    // 3. Relay Charging Logic (Engineer charges 30% faster!)
     const inRing = this.isPlayerInsideRelayRing();
     if (this.phase === 'WAVE1_DEFEND_A' && this.relayState === 'DEPLOYED_A' && inRing) {
       const prev = this.relayCharge;
       this.relayCharge = Math.min(
         100,
-        this.relayCharge + MISSION_CONFIG.relay.chargeRatePerSec * mods.chargeRateMult * dt,
+        this.relayCharge + MISSION_CONFIG.relay.chargeRatePerSec * mods.chargeRateMult * role.relayRepairMult * dt,
       );
       if (prev < 100 && this.relayCharge >= 100 && !this.wave1ChargeAnnounced) {
         this.wave1ChargeAnnounced = true;
@@ -2917,6 +3505,8 @@ export class Sector07Engine {
         this.pendingNextStage = null;
         if (next === 'BOSS') {
           this.launchBossPhase();
+        } else if (this.endlessMode) {
+          this.startEndlessWave(next);
         } else {
           this.startCombatStage(next);
         }
@@ -2932,7 +3522,7 @@ export class Sector07Engine {
       }
     }
 
-    // 5. Update Enemies, Boss, Projectiles, Pickups, Ground Loot, Field Stations, Particles & Remote Squadmates
+    // 5. Update All Dynamic Entities & Tactical Systems
     this.updateEnemies(dt);
     this.updateBoss(dt);
     this.updateProjectiles(dt);
@@ -2942,11 +3532,16 @@ export class Sector07Engine {
     this.updateParticles(dt);
     this.updateRemoteSquadmates(dt);
     this.updateSkillAbilities(dt);
+    this.updateAutoTurrets(dt);
+    this.updateParachuteAirdrops(dt);
+    this.updateWeatherAndEvents(dt);
+    this.updatePingBeacons(dt);
+    this.updateCombatTelemetry(dt);
 
     // 6. Check Mission Phase Transitions
     this.evaluateMissionTransitions();
 
-    // 3b. Energy Shield Drain & Auto-Regeneration (boosted by Shield Core + Cloud Mastery Upgrade)
+    // 3b. Energy Shield Drain & Auto-Regeneration (EMP Storm slows regen by 50%!)
     if (isCarrying && this.shieldActive) {
       this.shieldActive = false;
     }
@@ -2968,11 +3563,13 @@ export class Sector07Engine {
       const baseRate = inRing
         ? MISSION_CONFIG.player.shieldRingRegenRate
         : MISSION_CONFIG.player.shieldRegenRate;
+      const empMult = this.weatherEvent === 'emp_storm' ? 0.5 : 1.0;
       const rate =
         baseRate *
         this.perks.shieldRegenMult *
         this.upgradeBonuses.shieldRegenMult *
-        this.shieldCore.regenMult;
+        this.shieldCore.regenMult *
+        empMult;
       this.playerShield = Math.min(this.getPlayerMaxShield(), this.playerShield + rate * dt);
       if (this.shieldBroken && this.playerShield >= MISSION_CONFIG.player.shieldMinActivate) {
         this.shieldBroken = false;
@@ -3108,7 +3705,8 @@ export class Sector07Engine {
     const backZ = cosY;
 
     const shoulderX = this.playerX + rightX * MISSION_CONFIG.camera.shoulderOffsetX;
-    const shoulderY = MISSION_CONFIG.camera.shoulderOffsetY;
+    const postureDip = this.downedActive ? 0.65 : this.slideTimer > 0 ? 0.48 : 0;
+    const shoulderY = MISSION_CONFIG.camera.shoulderOffsetY - postureDip;
     const shoulderZ = this.playerZ + rightZ * MISSION_CONFIG.camera.shoulderOffsetX;
 
     const pitchCos = Math.cos(this.camPitch);
@@ -3247,6 +3845,8 @@ export class Sector07Engine {
   private firePlayerWeapon(): void {
     const activeWeapon = this.getActiveWeapon();
     const def = WEAPON_DEFS[activeWeapon.weaponId];
+    const eff = computeWeaponEffectiveStats(activeWeapon);
+    const role = OPERATIVE_ROLES[this.operativeRole];
 
     // Check magazine ammo; auto-reload from backpack reserve if empty
     if (activeWeapon.ammoInMag <= 0) {
@@ -3273,7 +3873,7 @@ export class Sector07Engine {
       this.overdriveActiveTimer > 0 ? 1 / this.skillEffects.overdriveFireRateMult : 1.0;
     this.fireCooldown = def.fireCooldown * powerRateScale * overdriveRateScale;
     this.fireRecoil = 1.0;
-    this.cameraRecoil = def.recoil;
+    this.cameraRecoil = eff.recoil;
     this.sound.playPlayerShot(effect.soundPitchMult * def.soundPitch, effect.id);
 
     // Compute world muzzle position
@@ -3286,7 +3886,6 @@ export class Sector07Engine {
     let coverDist = 75;
     let hitStatic = false;
 
-    // 1. Find closest ground/cover occlusion along center crosshair ray
     for (let t = 1.6; t <= 75; t += 0.65) {
       const px = _rayOrigin.x + _camDir.x * t;
       const py = _rayOrigin.y + _camDir.y * t;
@@ -3318,12 +3917,12 @@ export class Sector07Engine {
       }
     }
 
-    // 2. Exact camera-ray convergence against active enemies (fixes parallax undershoot on flying scouts!)
     let lockedTarget = false;
     let bestTargetDist = coverDist;
 
     for (const e of this.enemies) {
-      const cy = e.type === 'scout' ? e.visual.bodyGroup.position.y : 1.05;
+      const isHover = e.type === 'scout' || e.type === 'repair_drone';
+      const cy = isHover ? e.visual.bodyGroup.position.y : 1.15;
       const ocX = e.x - _rayOrigin.x;
       const ocY = cy - _rayOrigin.y;
       const ocZ = e.z - _rayOrigin.z;
@@ -3331,17 +3930,19 @@ export class Sector07Engine {
       if (proj <= 1.2 || proj >= bestTargetDist) continue;
 
       const perpSq = ocX * ocX + ocY * ocY + ocZ * ocZ - proj * proj;
-      const convR = e.radius + (e.type === 'scout' ? 0.72 : 0.42);
+      const convR = e.radius + (isHover ? 0.72 : 0.44);
       if (perpSq <= convR * convR) {
         if (this.hasLineOfSight(_vecA.x, _vecA.y, _vecA.z, e.x, cy, e.z)) {
           bestTargetDist = proj;
-          _vecB.set(e.x, cy, e.z);
+          // Preserve vertical aim offset so players aiming at enemy head actually land headshots!
+          const rayHitY = _rayOrigin.y + _camDir.y * proj;
+          const aimedY = isHover ? cy : THREE.MathUtils.clamp(rayHitY, 0.75, 1.85);
+          _vecB.set(e.x, aimedY, e.z);
           lockedTarget = true;
         }
       }
     }
 
-    // Also test camera-ray convergence against Boss torso/core
     if (this.phase === 'BOSS' && this.bossState !== 'DEFEATED') {
       const ocX = this.bossX - _rayOrigin.x;
       const ocZ = this.bossZ - _rayOrigin.z;
@@ -3362,19 +3963,16 @@ export class Sector07Engine {
     }
 
     if (!lockedTarget) {
-      // When aiming into open sky (no wall/ground hit), converge at mid-arena combat distance (24m)
-      // instead of 68m so leading shots at aerial scouts stay dead-on the crosshair!
       const fallbackDist = hitStatic ? coverDist : 24;
       _vecB.copy(_rayOrigin).addScaledVector(_camDir, fallbackDist);
     }
 
-    // Touch-only gentle aim assist toward visible enemy (strictly blocked by cover colliders!)
     if (!lockedTarget && this.isTouchDevice) {
       let bestDot = 0.984;
       let assistTarget: THREE.Vector3 | null = null;
-
       for (const e of this.enemies) {
-        const ey = e.type === 'scout' ? e.visual.bodyGroup.position.y : 1.05;
+        const isHover = e.type === 'scout' || e.type === 'repair_drone';
+        const ey = isHover ? e.visual.bodyGroup.position.y : 1.15;
         _vecC.set(e.x - _rayOrigin.x, ey - _rayOrigin.y, e.z - _rayOrigin.z);
         const len = _vecC.length();
         if (len > 48 || len < 1) continue;
@@ -3385,7 +3983,6 @@ export class Sector07Engine {
           assistTarget = new THREE.Vector3(e.x, ey, e.z);
         }
       }
-
       if (this.phase === 'BOSS' && this.bossState !== 'DEFEATED') {
         const by = 4.6;
         _vecC.set(this.bossX - _rayOrigin.x, by - _rayOrigin.y, this.bossZ - _rayOrigin.z);
@@ -3398,13 +3995,18 @@ export class Sector07Engine {
           }
         }
       }
-
       if (assistTarget) {
         _vecB.copy(assistTarget);
       }
     }
 
     _rayDir.copy(_vecB).sub(_vecA).normalize();
+    const mutDmgMult =
+      this.activeMutator === 'glass_cannon'
+        ? 1.85
+        : this.activeMutator === 'shotgun_blitz' && activeWeapon.weaponId === 'shotgun_scatter'
+          ? 1.35
+          : 1.0;
     const dmgPerPellet = Math.max(
       2,
       Math.round(
@@ -3412,7 +4014,9 @@ export class Sector07Engine {
           powerDamageScale *
           this.perks.damageMult *
           this.upgradeBonuses.damageMult *
-          this.skillEffects.passiveDamageMult,
+          this.skillEffects.passiveDamageMult *
+          role.damageMult *
+          mutDmgMult,
       ),
     );
 
@@ -3420,10 +4024,10 @@ export class Sector07Engine {
       let dx = _rayDir.x;
       let dy = _rayDir.y;
       let dz = _rayDir.z;
-      if (def.spread > 0) {
-        dx += (Math.random() - 0.5) * def.spread * 2;
-        dy += (Math.random() - 0.5) * def.spread * 1.4;
-        dz += (Math.random() - 0.5) * def.spread * 2;
+      if (eff.spread > 0) {
+        dx += (Math.random() - 0.5) * eff.spread * 2;
+        dy += (Math.random() - 0.5) * eff.spread * 1.4;
+        dz += (Math.random() - 0.5) * eff.spread * 2;
         const nLen = Math.hypot(dx, dy, dz) || 1;
         dx /= nLen;
         dy /= nLen;
@@ -3439,6 +4043,7 @@ export class Sector07Engine {
         dz * def.shotSpeed,
         dmgPerPellet,
         0,
+        eff.critBonus,
       );
     }
 
@@ -3455,7 +4060,6 @@ export class Sector07Engine {
       });
     }
 
-    // Auto-start reload when magazine empties and reserve ammo exists
     if (activeWeapon.ammoInMag <= 0 && this.getAmmoCount(def.ammoType) > 0) {
       this.triggerReload();
     }
@@ -3471,6 +4075,7 @@ export class Sector07Engine {
     vz: number,
     damage: number,
     relayDamage: number,
+    critBonus = 0,
   ): void {
     let mesh: THREE.Object3D;
     let haloMesh: THREE.Mesh | undefined;
@@ -3520,6 +4125,7 @@ export class Sector07Engine {
       damage,
       relayDamage,
       life: 1.85,
+      critBonus,
     });
   }
 
@@ -3572,11 +4178,12 @@ export class Sector07Engine {
       }
 
       if (!remove && p.fromPlayer) {
-        // Test enemy hits using live visual Y (for bobbing scouts) + swept midpoint anti-tunneling
+        // Test enemy hits using live visual Y + headshot weakspot + riot shield angle!
         for (let ei = this.enemies.length - 1; ei >= 0; ei--) {
           const e = this.enemies[ei];
-          const centerY = e.type === 'scout' ? e.visual.bodyGroup.position.y : 1.05;
-          const hitR = e.radius + (e.type === 'scout' ? 0.56 : 0.38);
+          const isHover = e.type === 'scout' || e.type === 'repair_drone';
+          const centerY = isHover ? e.visual.bodyGroup.position.y : 1.08;
+          const hitR = e.radius + (isHover ? 0.56 : 0.42);
           const hitRSq = hitR * hitR;
           const distEndSq =
             (p.x - e.x) * (p.x - e.x) +
@@ -3587,8 +4194,14 @@ export class Sector07Engine {
             (midY - centerY) * (midY - centerY) +
             (midZ - e.z) * (midZ - e.z);
           if (distEndSq <= hitRSq || distMidSq <= hitRSq) {
-            this.damageEnemy(ei, p.damage);
-            this.spawnImpactSparks(e.x, centerY, e.z, 'custom', 7);
+            const hitY = distMidSq < distEndSq ? midY : p.y;
+            this.damageEnemy(ei, p.damage, {
+              hitY,
+              shotDirX: p.vx,
+              shotDirZ: p.vz,
+              critBonus: p.critBonus ?? 0,
+            });
+            this.spawnImpactSparks(e.x, hitY, e.z, 'custom', 7);
             remove = true;
             break;
           }
@@ -3600,8 +4213,10 @@ export class Sector07Engine {
           const dz = p.z - this.bossZ;
           if (dx * dx + dz * dz <= 2.45 * 2.45 && p.y >= 0.4 && p.y <= 7.2) {
             const isCoreOpen = this.bossState === 'VULNERABLE';
+            const role = OPERATIVE_ROLES[this.operativeRole];
+            const twinCrit = this.activeMutator === 'twin_boss' ? 1.25 : 1.0;
             const mult = isCoreOpen
-              ? MISSION_CONFIG.enemies.boss.coreDamageMultiplier
+              ? MISSION_CONFIG.enemies.boss.coreDamageMultiplier * role.critDamageMult * twinCrit
               : MISSION_CONFIG.enemies.boss.armoredDamageMultiplier;
             const dmg = Math.max(2, Math.round(p.damage * mult));
             this.bossHp = Math.max(0, this.bossHp - dmg);
@@ -3609,6 +4224,7 @@ export class Sector07Engine {
             this.hitMarkerTimer = 0.16;
             this.hitMarkerCrit = isCoreOpen;
             this.sound.playHit(isCoreOpen);
+            this.pushFloatingDamage(this.bossX, p.y + 0.5, this.bossZ, dmg, isCoreOpen, !isCoreOpen);
             this.spawnImpactSparks(p.x, p.y, p.z, isCoreOpen ? 'gold' : 'blue', isCoreOpen ? 9 : 4);
 
             if (!isCoreOpen && this.statusBannerTimer <= 0) {
@@ -3631,12 +4247,12 @@ export class Sector07Engine {
           }
         }
       } else if (!remove && !p.fromPlayer) {
-        // Enemy bolt vs Player
+        // Enemy bolt vs Player (passing origin coordinates for Directional Damage Indicator!)
         const pdx = p.x - this.playerX;
         const pdy = p.y - 1.1;
         const pdz = p.z - this.playerZ;
         if (pdx * pdx + pdz * pdz <= 0.72 * 0.72 && Math.abs(pdy) <= 0.95) {
-          this.damagePlayer(p.damage, false);
+          this.damagePlayer(p.damage, false, p.x - p.vx * 0.25, p.z - p.vz * 0.25);
           this.spawnImpactSparks(p.x, p.y, p.z, 'blue', 5);
           remove = true;
         }
@@ -3660,22 +4276,36 @@ export class Sector07Engine {
     }
   }
 
-  private damagePlayer(rawAmount: number, isBossShockwave: boolean): void {
+  private damagePlayer(
+    rawAmount: number,
+    isBossShockwave: boolean,
+    sourceX?: number,
+    sourceZ?: number,
+  ): void {
     if (!this.isPlayingPhase()) return;
-    // Brief dodge i-frame feel during peak dash against minor shots
-    if (this.dashTimer > 0.08 && !isBossShockwave) return;
+    // Brief dodge i-frame during peak dash or peak tactical slide against minor shots
+    if ((this.dashTimer > 0.08 || this.slideTimer > 0.24) && !isBossShockwave) return;
 
-    let amount = rawAmount;
-    // Blue relay ring softens weak enemy bolts, NEVER blocks boss shockwave!
+    if (sourceX !== undefined && sourceZ !== undefined) {
+      this.damageIndicators.push({
+        id: nextLootUid('dmgdir'),
+        worldX: sourceX,
+        worldZ: sourceZ,
+        life: 0.95,
+        maxLife: 0.95,
+      });
+      if (this.damageIndicators.length > 6) {
+        this.damageIndicators.shift();
+      }
+    }
+
+    let amount = rawAmount * (this.activeMutator === 'glass_cannon' ? 1.85 : 1.0);
     if (!isBossShockwave && this.isPlayerInsideRelayRing()) {
       amount *= 1 - MISSION_CONFIG.relay.ringDamageReduction;
     }
-    // Never one-shot player while carrying relay
     if (this.relayState === 'CARRIED' && !isBossShockwave) {
       amount = Math.min(amount, MISSION_CONFIG.player.carryDamageCapPerHit);
     }
-
-    // Active Energy Shield Dome absorbs 65% of incoming damage (even Boss shockwaves!)
     if (this.shieldActive && this.playerShield > 0) {
       amount *= MISSION_CONFIG.player.shieldActiveDamageMult;
     }
@@ -3683,7 +4313,6 @@ export class Sector07Engine {
     let remainingDmg = Math.max(1, Math.round(amount));
     this.shieldRegenDelayTimer = MISSION_CONFIG.player.shieldRegenDelay;
 
-    // Personal Energy Shield absorbs damage first before touching Görevli Canı
     if (this.playerShield > 0) {
       const absorbed = Math.min(this.playerShield, remainingDmg);
       this.playerShield = Math.max(0, this.playerShield - absorbed);
@@ -3707,7 +4336,6 @@ export class Sector07Engine {
     }
 
     if (remainingDmg > 0) {
-      // PUBG Helmet + Armored Vest durability & damage reduction before touching health!
       let armorMitigation = 0;
       if (this.helmet && this.helmet.durability > 0) armorMitigation += this.helmet.reduction;
       if (this.vest && this.vest.durability > 0) armorMitigation += this.vest.reduction;
@@ -3737,7 +4365,18 @@ export class Sector07Engine {
       this.playerHp = Math.max(0, this.playerHp - remainingDmg);
       this.damageFlash = isBossShockwave ? 0.95 : 0.48;
       if (this.playerHp <= 0) {
-        this.triggerDefeat('PLAYER_DOWN');
+        // Co-op Downed State when squadmates are connected!
+        if (this.multiplayerActive && this.remotePlayers.size > 0 && !this.downedActive) {
+          this.downedActive = true;
+          this.downedTimer = this.downedMaxTime;
+          this.shieldActive = false;
+          if (this.relayState === 'CARRIED') this.dropRelaySafely();
+          this.sendQuickComm('help');
+          this.setBanner('YERE DÜŞTÜN! Ekip arkadaşın 25 sn içinde [H] ile seni kaldırabilir.', 5.0);
+          this.emitHud();
+        } else if (!this.downedActive) {
+          this.triggerDefeat('PLAYER_DOWN');
+        }
       }
     }
   }
@@ -3753,8 +4392,18 @@ export class Sector07Engine {
   private triggerDefeat(reason: DefeatReason): void {
     this.phase = 'DEFEAT';
     this.defeatReason = reason;
+    this.downedActive = false;
+    this.supplyOpen = false;
     clearSavedSession();
     this.callbacks.onSavedSessionCleared?.();
+    if (this.endlessMode && this.endlessScore > 0) {
+      this.callbacks.onEndlessComplete?.({
+        score: this.endlessScore,
+        wave: this.endlessWave,
+        kills: this.enemiesDefeated,
+        roleId: this.operativeRole,
+      });
+    }
     this.clearAllInputs();
     if (document.pointerLockElement === this.renderer?.domElement) {
       try {
@@ -3764,6 +4413,7 @@ export class Sector07Engine {
       }
     }
     this.sound.stopAllLoops();
+    this.sound.setMusicIntensity('off');
     this.sound.playOutcome(false);
     this.emitHud();
   }
@@ -3861,32 +4511,60 @@ export class Sector07Engine {
 
   private spawnEnemy(spec: EnemySpawnSpec): void {
     const isScout = spec.type === 'scout';
-    const cfg = isScout ? MISSION_CONFIG.enemies.scout : MISSION_CONFIG.enemies.walker;
-    const spawnPos = this.findClearSpawnPoint(spec.x, spec.z, cfg.radius + 0.65);
+    const isExploder = spec.type === 'exploder';
+    const isShieldHeavy = spec.type === 'shield_heavy';
+    const isRepairDrone = spec.type === 'repair_drone';
 
-    const visual = isScout
-      ? createScoutSphereVisual(this.shadowTex, this.track)
-      : createWalkerEnemyVisual(this.shadowTex, this.track);
+    const baseHp = isExploder
+      ? 62
+      : isShieldHeavy
+        ? 185
+        : isRepairDrone
+          ? 78
+          : isScout
+            ? MISSION_CONFIG.enemies.scout.maxHp
+            : MISSION_CONFIG.enemies.walker.maxHp;
+    const radius = isShieldHeavy
+      ? 0.92
+      : isExploder
+        ? 0.65
+        : isRepairDrone
+          ? 0.68
+          : isScout
+            ? MISSION_CONFIG.enemies.scout.radius
+            : MISSION_CONFIG.enemies.walker.radius;
+
+    const spawnPos = this.findClearSpawnPoint(spec.x, spec.z, radius + 0.65);
+
+    const visual =
+      isExploder || isShieldHeavy || isRepairDrone
+        ? createEliteEnemyVisual(spec.type as 'exploder' | 'shield_heavy' | 'repair_drone', this.shadowTex, this.track)
+        : isScout
+          ? createScoutSphereVisual(this.shadowTex, this.track)
+          : createWalkerEnemyVisual(this.shadowTex, this.track);
     visual.root.position.set(spawnPos.x, 0, spawnPos.z);
     this.scene.add(visual.root);
 
+    const endlessHpMult = this.endlessMode ? 1 + (this.endlessWave - 1) * 0.12 : 1.0;
     const scaledHp = Math.round(
-      cfg.maxHp *
+      baseHp *
         this.currentLevel.modifiers.enemyHpMult *
-        this.difficultyScaling.enemyHpMult,
+        this.difficultyScaling.enemyHpMult *
+        endlessHpMult,
     );
     this.enemies.push({
       id: this.nextEnemyId++,
       type: spec.type,
       x: spawnPos.x,
-      y: isScout ? MISSION_CONFIG.enemies.scout.hoverHeight : 0,
+      y: isScout || isRepairDrone ? MISSION_CONFIG.enemies.scout.hoverHeight : 0,
       z: spawnPos.z,
       hp: scaledHp,
       maxHp: scaledHp,
-      radius: cfg.radius,
+      radius,
       fireTimer: 0.9 + Math.random() * 0.9,
       telegraphTimer: 0,
       flinchTimer: 0,
+      staggerTimer: 0,
       strafeDir: Math.random() > 0.5 ? 1 : -1,
       avoidDir: spawnPos.x >= 0 ? -1 : 1,
       avoidTimer: 0,
@@ -3897,17 +4575,79 @@ export class Sector07Engine {
     });
   }
 
-  private damageEnemy(idx: number, damage: number): void {
+  private damageEnemy(
+    idx: number,
+    rawDamage: number,
+    opts?: {
+      hitY?: number;
+      shotDirX?: number;
+      shotDirZ?: number;
+      critBonus?: number;
+      bypassShield?: boolean;
+      forceCrit?: boolean;
+    },
+  ): void {
     const e = this.enemies[idx];
-    e.hp -= damage;
+    if (!e) return;
+
+    const role = OPERATIVE_ROLES[this.operativeRole];
+    const isHover = e.type === 'scout' || e.type === 'repair_drone';
+    const hitY = opts?.hitY ?? (isHover ? e.visual.bodyGroup.position.y : 1.1);
+
+    // Weakspot / Headshot Critical Detection!
+    let isCrit = Boolean(opts?.forceCrit);
+    if (!isCrit) {
+      if (isHover) {
+        const coreY = e.visual.bodyGroup.position.y;
+        isCrit = Math.abs(hitY - coreY) <= 0.24;
+      } else {
+        const headThreshold = e.type === 'shield_heavy' ? 1.56 : e.type === 'exploder' ? 1.08 : 1.38;
+        isCrit = hitY >= headThreshold;
+      }
+    }
+
+    // Shield Heavy frontal riot-shield check (blocks 75% of frontal body shots unless crit/flanked/staggered!)
+    let shieldedHit = false;
+    let finalDamage = rawDamage;
+    if (
+      e.type === 'shield_heavy' &&
+      !isCrit &&
+      !opts?.bypassShield &&
+      e.staggerTimer <= 0 &&
+      opts?.shotDirX !== undefined &&
+      opts?.shotDirZ !== undefined
+    ) {
+      const sLen = Math.hypot(opts.shotDirX, opts.shotDirZ) || 1;
+      const sx = opts.shotDirX / sLen;
+      const sz = opts.shotDirZ / sLen;
+      const enemyFwdX = -Math.sin(e.visual.root.rotation.y);
+      const enemyFwdZ = -Math.cos(e.visual.root.rotation.y);
+      const dot = sx * enemyFwdX + sz * enemyFwdZ;
+      if (dot < -0.22) {
+        shieldedHit = true;
+        finalDamage = Math.max(2, Math.round(rawDamage * 0.25));
+        this.spawnImpactSparks(e.x + enemyFwdX * 0.65, 1.15, e.z + enemyFwdZ * 0.65, 'shield', 6);
+      }
+    }
+
+    if (isCrit && !shieldedHit) {
+      const critMult =
+        (1.65 + (opts?.critBonus ?? 0)) *
+        role.critDamageMult *
+        (this.activeMutator === 'twin_boss' ? 1.25 : 1.0);
+      finalDamage = Math.round(rawDamage * critMult);
+    }
+
+    e.hp -= finalDamage;
     e.flinchTimer = 0.2;
-    this.hitMarkerTimer = 0.14;
-    this.hitMarkerCrit = false;
-    this.sound.playHit(false);
+    this.hitMarkerTimer = isCrit ? 0.2 : 0.14;
+    this.hitMarkerCrit = isCrit;
+    this.sound.playHit(isCrit);
+    this.pushFloatingDamage(e.x, hitY + 0.35, e.z, finalDamage, isCrit, shieldedHit);
 
     if (this.multiplayerActive && this.multiplayerClient?.isConnected()) {
       this.multiplayerClient.sendAssistDamage({
-        damage,
+        damage: finalDamage,
         target: 'enemy',
         tx: e.x,
         tz: e.z,
@@ -3916,15 +4656,22 @@ export class Sector07Engine {
 
     if (e.hp <= 0) {
       this.sound.playEnemyDestroyed(false);
-      const hitY = e.type === 'scout' ? e.visual.bodyGroup.position.y : 1.0;
-      this.spawnImpactSparks(e.x, hitY, e.z, 'coral', 14);
+      const deathY = isHover ? e.visual.bodyGroup.position.y : 1.0;
+      this.spawnImpactSparks(e.x, deathY, e.z, e.type === 'exploder' ? 'gold' : 'coral', 14);
       this.maybeDropPickup(e.x, e.z);
       this.maybeDropEnemyLoot(e.x, e.z);
       this.scene.remove(e.visual.root);
       e.visual.dispose?.();
       this.enemies.splice(idx, 1);
       this.enemiesDefeated += 1;
-      // Overdrive Kinetic Siphon: restore HP & Shield on kill while Overdrive is active
+
+      // Award In-Match Field Supply Credits & Endless Survival Score
+      const isElite = e.type === 'exploder' || e.type === 'shield_heavy' || e.type === 'repair_drone';
+      this.matchCredits += isElite ? 45 : 25;
+      if (this.endlessMode) {
+        this.endlessScore += (isElite ? 220 : 120) + (isCrit ? 35 : 0);
+      }
+
       if (this.overdriveActiveTimer > 0) {
         if (this.skillEffects.overdriveKillHeal > 0) {
           this.playerHp = Math.min(
@@ -4115,12 +4862,13 @@ export class Sector07Engine {
   }
 
   private updateEnemies(dt: number): void {
-    for (let idx = 0; idx < this.enemies.length; idx++) {
+    const swarmSpeedMult = this.activeMutator === 'hyper_swarm' ? 1.32 : 1.0;
+    for (let idx = this.enemies.length - 1; idx >= 0; idx--) {
       const e = this.enemies[idx];
       if (e.flinchTimer > 0) e.flinchTimer = Math.max(0, e.flinchTimer - dt);
+      if (e.staggerTimer > 0) e.staggerTimer = Math.max(0, e.staggerTimer - dt);
       if (e.avoidTimer > 0) e.avoidTimer = Math.max(0, e.avoidTimer - dt);
 
-      // Decide target: alternate pressure between Player and Deployed Relay
       const targetRelay =
         this.relayState !== 'CARRIED' &&
         e.id % 3 === 0 &&
@@ -4137,17 +4885,144 @@ export class Sector07Engine {
       const nx = dx / dist;
       const nz = dz / dist;
 
-      // Face target (model front is -Z)
       const desiredYaw = Math.atan2(-nx, -nz);
       e.visual.root.rotation.y = desiredYaw;
 
       let moveSpeed = 0;
-      if (e.type === 'walker') {
+
+      if (e.type === 'exploder') {
+        // Kamikaze Exploder Drone: sprints relentlessly and self-detonates near player or relay!
+        const expSpeed = 5.95 * swarmSpeedMult;
+        const blocker = this.findBlockingCollider(e.x, 0.9, e.z, tx, ty, tz);
+        let vx = nx * expSpeed;
+        let vz = nz * expSpeed;
+        if (blocker && e.avoidTimer <= 0) {
+          e.avoidDir = this.chooseFlankDirection(e, blocker);
+          e.avoidTimer = 0.7;
+        }
+        if (e.avoidTimer > 0) {
+          vx = e.avoidDir * expSpeed * 0.9 + nx * expSpeed * 0.35;
+          vz = nz * expSpeed * 0.6;
+        }
+        this.moveEnemyWithCollisions(e, vx * dt, vz * dt);
+        moveSpeed = Math.hypot(vx, vz);
+
+        const pDist = Math.hypot(this.playerX - e.x, this.playerZ - e.z);
+        const rDist =
+          this.relayState !== 'CARRIED'
+            ? Math.hypot(this.relayX - e.x, this.relayZ - e.z)
+            : 99;
+        if (pDist <= 2.35 || rDist <= 2.25) {
+          this.sound.playEnemyDestroyed(false);
+          this.spawnImpactSparks(e.x, 1.0, e.z, 'gold', 18);
+          this.spawnImpactSparks(e.x, 0.9, e.z, 'coral', 14);
+          if (pDist <= 3.9) {
+            this.damagePlayer(34, false, e.x, e.z);
+          }
+          if (rDist <= 3.6 && this.relayState !== 'CARRIED') {
+            this.damageRelay(26);
+          }
+          this.scene.remove(e.visual.root);
+          e.visual.dispose?.();
+          this.enemies.splice(idx, 1);
+          continue;
+        }
+      } else if (e.type === 'shield_heavy') {
+        // Riot-Shield Heavy Mech: steady frontal advance, blocks front shots, heavy twin bolts
+        const heavySpeed = 2.45 * swarmSpeedMult * (e.staggerTimer > 0 ? 0.45 : 1.0);
+        const blocker = this.findBlockingCollider(e.x, 1.25, e.z, tx, ty, tz);
+        const hasLos = blocker === null;
+        if (!hasLos && e.avoidTimer <= 0) {
+          e.avoidDir = this.chooseFlankDirection(e, blocker);
+          e.avoidTimer = 0.95;
+        }
+        let vx = 0;
+        let vz = 0;
+        if (e.avoidTimer > 0) {
+          vx = e.avoidDir * heavySpeed + nx * heavySpeed * 0.25;
+          vz = nz * heavySpeed * 0.6;
+        } else if (dist > 7.5) {
+          vx = nx * heavySpeed;
+          vz = nz * heavySpeed;
+        } else {
+          vx = -nz * e.strafeDir * heavySpeed * 0.35;
+          vz = nx * e.strafeDir * heavySpeed * 0.35;
+        }
+        this.moveEnemyWithCollisions(e, vx * dt, vz * dt);
+        moveSpeed = Math.hypot(vx, vz);
+
+        e.fireTimer -= dt;
+        if (e.fireTimer <= 0 && dist <= 24 && hasLos && e.staggerTimer <= 0) {
+          e.fireTimer = 1.65 + Math.random() * 0.35;
+          this.fireEnemyBolt(e, tx, ty, tz, 25, 17, 13, false);
+        }
+      } else if (e.type === 'repair_drone') {
+        // Repair Drone: seeks most injured nearby ally and beams green repair tether (+16 HP/s)!
+        const droneSpeed = 4.3 * swarmSpeedMult;
+        let injuredAlly: ActiveEnemy | null = null;
+        let lowestRatio = 0.96;
+        for (const other of this.enemies) {
+          if (other.id === e.id || other.type === 'repair_drone') continue;
+          const ratio = other.hp / other.maxHp;
+          if (ratio < lowestRatio) {
+            lowestRatio = ratio;
+            injuredAlly = other;
+          }
+        }
+        const eliteVis = e.visual as EnemyVisual & { repairBeam?: THREE.Mesh };
+        if (injuredAlly) {
+          const adx = injuredAlly.x - e.x;
+          const adz = injuredAlly.z - e.z;
+          const adist = Math.hypot(adx, adz) || 0.01;
+          if (adist > 5.5) {
+            e.x = THREE.MathUtils.clamp(
+              e.x + (adx / adist) * droneSpeed * dt,
+              this.currentLevel.arena.minX + 1.2,
+              this.currentLevel.arena.maxX - 1.2,
+            );
+            e.z = THREE.MathUtils.clamp(
+              e.z + (adz / adist) * droneSpeed * dt,
+              this.currentLevel.arena.minZ + 2,
+              this.currentLevel.arena.maxZ - 2,
+            );
+          }
+          if (adist <= 11.5) {
+            injuredAlly.hp = Math.min(injuredAlly.maxHp, injuredAlly.hp + 16 * dt);
+            if (eliteVis.repairBeam) {
+              eliteVis.repairBeam.visible = true;
+              const allyY = injuredAlly.type === 'scout' ? injuredAlly.visual.bodyGroup.position.y : 1.2;
+              const myY = e.visual.bodyGroup.position.y || 2.3;
+              const bdx = injuredAlly.x - e.x;
+              const bdy = allyY - myY;
+              const bdz = injuredAlly.z - e.z;
+              const beamLen = Math.max(0.2, Math.hypot(bdx, bdy, bdz));
+              eliteVis.repairBeam.position.set(0, myY, 0);
+              eliteVis.repairBeam.scale.set(1, 1, beamLen);
+              eliteVis.repairBeam.lookAt(injuredAlly.x, allyY, injuredAlly.z);
+            }
+          } else if (eliteVis.repairBeam) {
+            eliteVis.repairBeam.visible = false;
+          }
+          moveSpeed = droneSpeed * 0.7;
+        } else {
+          if (eliteVis.repairBeam) eliteVis.repairBeam.visible = false;
+          const vx = -nz * e.strafeDir * droneSpeed * 0.55;
+          const vz = nx * e.strafeDir * droneSpeed * 0.55;
+          e.x = THREE.MathUtils.clamp(e.x + vx * dt, this.currentLevel.arena.minX + 1.2, this.currentLevel.arena.maxX - 1.2);
+          e.z = THREE.MathUtils.clamp(e.z + vz * dt, this.currentLevel.arena.minZ + 2, this.currentLevel.arena.maxZ - 2);
+          moveSpeed = Math.hypot(vx, vz);
+          e.fireTimer -= dt;
+          if (e.fireTimer <= 0 && dist <= 22) {
+            e.fireTimer = 1.9 + Math.random() * 0.5;
+            this.fireEnemyBolt(e, tx, ty, tz, 23, 9, 6, true);
+          }
+        }
+      } else if (e.type === 'walker') {
         const cfg = MISSION_CONFIG.enemies.walker;
+        const speed = cfg.speed * swarmSpeedMult;
         const blocker = this.findBlockingCollider(e.x, 1.15, e.z, tx, ty, tz);
         const hasLos = blocker === null;
 
-        // If a cover block is between the walker and its target, actively flank around it!
         if (!hasLos && e.avoidTimer <= 0) {
           e.avoidDir = this.chooseFlankDirection(e, blocker);
           e.avoidTimer = 0.95;
@@ -4156,26 +5031,23 @@ export class Sector07Engine {
         let vx = 0;
         let vz = 0;
         if (e.avoidTimer > 0) {
-          // Strong lateral flanking around obstacles with gentle forward pressure
-          vx = e.avoidDir * cfg.speed * 0.95 + nx * cfg.speed * 0.25;
-          vz = nz * cfg.speed * 0.55;
+          vx = e.avoidDir * speed * 0.95 + nx * speed * 0.25;
+          vz = nz * speed * 0.55;
         } else if (dist > cfg.preferredRange) {
-          vx = nx * cfg.speed;
-          vz = nz * cfg.speed;
+          vx = nx * speed;
+          vz = nz * speed;
         } else if (dist < 4.5) {
-          vx = -nx * cfg.speed * 0.5;
-          vz = -nz * cfg.speed * 0.5;
+          vx = -nx * speed * 0.5;
+          vz = -nz * speed * 0.5;
         } else {
-          // Slight lateral strafe for dynamic silhouette
-          vx = -nz * e.strafeDir * cfg.speed * 0.45;
-          vz = nx * e.strafeDir * cfg.speed * 0.45;
+          vx = -nz * e.strafeDir * speed * 0.45;
+          vz = nx * e.strafeDir * speed * 0.45;
         }
 
-        // Gentle separation from nearby walkers so they don't stack behind cover
         for (let otherIdx = 0; otherIdx < this.enemies.length; otherIdx++) {
           if (otherIdx === idx) continue;
           const other = this.enemies[otherIdx];
-          if (other.type !== 'walker') continue;
+          if (other.type !== 'walker' && other.type !== 'shield_heavy') continue;
           const sx = e.x - other.x;
           const sz = e.z - other.z;
           const sDist = Math.hypot(sx, sz);
@@ -4189,7 +5061,6 @@ export class Sector07Engine {
         this.moveEnemyWithCollisions(e, vx * dt, vz * dt);
         moveSpeed = Math.hypot(vx, vz);
 
-        // Anti-stuck watchdog: if walker made negligible progress while lacking LOS or advancing, detour cleanly to center lane
         e.stuckTimer += dt;
         if (e.stuckTimer >= 0.85) {
           const moved = Math.hypot(e.x - e.lastCheckX, e.z - e.lastCheckZ);
@@ -4213,8 +5084,9 @@ export class Sector07Engine {
           }
         }
       } else {
-        // Hovering Scout Sphere: smoothly floats, avoids tall monoliths/pillars, pauses to telegraph before shooting
+        // Hovering Scout Sphere
         const cfg = MISSION_CONFIG.enemies.scout;
+        const speed = cfg.speed * swarmSpeedMult;
         const liveY = e.visual.bodyGroup.position.y || e.y;
         const blocker = this.findBlockingCollider(e.x, liveY, e.z, tx, ty, tz);
         const hasLos = blocker === null;
@@ -4227,19 +5099,18 @@ export class Sector07Engine {
           }
         } else {
           const idealDist = 15.5;
-          let vx = -nz * e.strafeDir * cfg.speed * 0.6;
-          let vz = nx * e.strafeDir * cfg.speed * 0.6;
+          let vx = -nz * e.strafeDir * speed * 0.6;
+          let vz = nx * e.strafeDir * speed * 0.6;
           if (!hasLos) {
-            // Pull scout smoothly out from behind tall biome pillars toward open lane
             const sideDir = this.chooseFlankDirection(e, blocker);
-            vx = sideDir * cfg.speed * 0.95;
-            vz = nz * cfg.speed * 0.55;
+            vx = sideDir * speed * 0.95;
+            vz = nz * speed * 0.55;
           } else if (dist > idealDist) {
-            vx += nx * cfg.speed * 0.72;
-            vz += nz * cfg.speed * 0.72;
+            vx += nx * speed * 0.72;
+            vz += nz * speed * 0.72;
           } else if (dist < 8.5) {
-            vx -= nx * cfg.speed * 0.5;
-            vz -= nz * cfg.speed * 0.5;
+            vx -= nx * speed * 0.5;
+            vz -= nz * speed * 0.5;
           }
           e.x = THREE.MathUtils.clamp(
             e.x + vx * dt,
@@ -4268,7 +5139,9 @@ export class Sector07Engine {
       const telegraphRatio =
         e.type === 'scout' && e.telegraphTimer > 0
           ? 1 - e.telegraphTimer / MISSION_CONFIG.enemies.scout.telegraphDuration
-          : 0;
+          : e.type === 'exploder' && dist < 6
+            ? 1 - dist / 6
+            : 0;
       e.visual.updateAnim(dt, this.elapsedTotal, moveSpeed, e.flinchTimer * 5, telegraphRatio);
     }
   }
@@ -4329,9 +5202,10 @@ export class Sector07Engine {
   ): void {
     const sy = isScout ? e.y : 1.05;
     _vecA.set(tx - e.x, ty - sy, tz - e.z).normalize();
-    // Slight intentional spread so dodging & movement feel rewarding
-    _vecA.x += (Math.random() - 0.5) * 0.05;
-    _vecA.z += (Math.random() - 0.5) * 0.05;
+    // Slight intentional spread (widens during Sandstorm weather event)
+    const spread = this.weatherEvent === 'sandstorm' ? 0.11 : 0.05;
+    _vecA.x += (Math.random() - 0.5) * spread;
+    _vecA.z += (Math.random() - 0.5) * spread;
     _vecA.normalize();
 
     this.spawnProjectile(
@@ -4455,23 +5329,43 @@ export class Sector07Engine {
 
   private onBossDefeated(): void {
     this.bossState = 'DEFEATED';
-    this.completedWaves = 10;
     this.enemiesDefeated += 1;
     this.bossRig.root.visible = false;
     this.bossRig.hazardGroup.visible = false;
     this.bossRig.shockwaveRing.visible = false;
     this.spawnImpactSparks(this.bossX, 3.8, this.bossZ, 'gold', 28);
     this.spawnImpactSparks(this.bossX, 2.2, this.bossZ, 'coral', 20);
-    this.sound.stopAllLoops();
     this.sound.playEnemyDestroyed(true);
+
+    const diffMult = this.difficultyScaling.difficultyMult;
+    this.callbacks.onGameEvent?.({ type: 'kill', difficultyMult: diffMult });
+    this.callbacks.onGameEvent?.({ type: 'boss_defeat', difficultyMult: diffMult });
+
+    // In Endless Survival Mode, defeating a wave-5 Boss advances to the next escalating wave!
+    if (this.endlessMode) {
+      this.endlessScore += 1200 + this.endlessWave * 150;
+      this.matchCredits += 160;
+      this.spawnFieldStations();
+      this.spawnParachuteAirdrop(0, this.currentLevel.sockets.B.z - 6);
+      this.phase = 'STAGE_COMBAT';
+      this.pendingNextStage = this.endlessWave + 1;
+      this.stageIntermissionTimer = 4.5;
+      this.setBanner(
+        `Boss Yok Edildi! +1200 Skor · Dalga ${this.endlessWave + 1} yaklaşıyor — Paraşüt İkmali indirildi!`,
+        4.5,
+      );
+      this.emitHud();
+      return;
+    }
+
+    this.completedWaves = 10;
+    this.sound.stopAllLoops();
+    this.sound.setMusicIntensity('off');
     this.sound.playOutcome(true);
 
     this.phase = 'VICTORY';
     clearSavedSession();
     this.callbacks.onSavedSessionCleared?.();
-    const diffMult = this.difficultyScaling.difficultyMult;
-    this.callbacks.onGameEvent?.({ type: 'kill', difficultyMult: diffMult });
-    this.callbacks.onGameEvent?.({ type: 'boss_defeat', difficultyMult: diffMult });
     this.callbacks.onGameEvent?.({
       type: 'level_complete',
       levelId: this.currentLevel.id,
@@ -4496,15 +5390,22 @@ export class Sector07Engine {
     const midFarZ = Math.max(farZ + 4, this.currentLevel.sockets.B.z - 15);
     const biome = this.currentLevel.biome;
 
-    // Escalate enemy count smoothly from 5 (Kısım 3) up to 8 (Kısım 10)
-    const totalCount = Math.min(8, 4 + Math.floor((stageNum - 1) / 2));
+    const totalCount = Math.min(9, 4 + Math.floor((stageNum - 1) / 2));
     const aerialBiome = biome === 'skybridge' || biome === 'orbital' || biome === 'arctic';
     const groundBiome = biome === 'metro' || biome === 'canyon' || biome === 'foundry';
 
     const specs: EnemySpawnSpec[] = [];
     for (let i = 0; i < totalCount; i++) {
-      let type: 'walker' | 'scout';
-      if (aerialBiome) {
+      let type: EnemyUnitType;
+      if (this.activeMutator === 'hyper_swarm' && i % 3 === 0) {
+        type = 'exploder';
+      } else if (stageNum >= 5 && i === 0) {
+        type = 'shield_heavy';
+      } else if (stageNum >= 4 && i === totalCount - 1) {
+        type = 'repair_drone';
+      } else if (stageNum >= 3 && i === 1) {
+        type = 'exploder';
+      } else if (aerialBiome) {
         type = i % 2 === 0 ? 'scout' : 'walker';
       } else if (groundBiome) {
         type = i % 3 === 2 ? 'scout' : 'walker';
@@ -4512,17 +5413,73 @@ export class Sector07Engine {
         type = i % 3 === 1 ? 'scout' : 'walker';
       }
 
-      // Spread cleanly across left, center, and right forward lanes
       const frac = totalCount > 1 ? i / (totalCount - 1) : 0.5;
       const spreadX = (frac * 2 - 1) * laneHalfW;
       const jitterX = (((stageNum * 7 + i * 13) % 5) - 2) * 0.55;
       const x = THREE.MathUtils.clamp(spreadX + jitterX, -laneHalfW, laneHalfW);
       const z = i % 2 === 0 ? farZ + (i % 3) * 1.8 : midFarZ - (i % 3) * 1.6;
-      const delay = 0.4 + Math.floor(i / 2) * 1.25;
+      const delay = 0.4 + Math.floor(i / 2) * 1.15;
 
       specs.push({ type, x, z, delay });
     }
     return specs;
+  }
+
+  private buildEndlessWaveSpawns(waveNum: number): EnemySpawnSpec[] {
+    const a = this.currentLevel.arena;
+    const laneHalfW = Math.min(Math.abs(a.minX), Math.abs(a.maxX)) - 2.0;
+    const farZ = a.minZ + 4.5;
+    const midFarZ = Math.max(farZ + 5, this.currentLevel.sockets.B.z - 15);
+    const totalCount = Math.min(12, 4 + Math.floor(waveNum * 0.85));
+    const specs: EnemySpawnSpec[] = [];
+    const pool: EnemyUnitType[] = ['walker', 'scout', 'exploder', 'shield_heavy', 'repair_drone'];
+
+    for (let i = 0; i < totalCount; i++) {
+      let type: EnemyUnitType;
+      if (waveNum === 1) {
+        type = i % 2 === 0 ? 'walker' : 'scout';
+      } else if (waveNum === 2) {
+        type = i === 0 ? 'exploder' : i % 2 === 0 ? 'walker' : 'scout';
+      } else {
+        type = pool[(waveNum + i) % pool.length];
+      }
+      const frac = totalCount > 1 ? i / (totalCount - 1) : 0.5;
+      const x = THREE.MathUtils.clamp((frac * 2 - 1) * laneHalfW, -laneHalfW, laneHalfW);
+      const z = i % 2 === 0 ? farZ + (i % 3) * 2.0 : midFarZ - (i % 3) * 1.8;
+      specs.push({ type, x, z, delay: 0.4 + Math.floor(i / 2) * 1.0 });
+    }
+    return specs;
+  }
+
+  private startEndlessWave(waveNum: number): void {
+    this.endlessWave = waveNum;
+    this.currentStage = waveNum;
+    if (waveNum % 5 === 0) {
+      // Every 5th Endless Wave launches an escalating Boss + Elite Escort!
+      const isLabyrinth = this.currentLevel.biome === 'labyrinth';
+      this.bossX = MISSION_CONFIG.enemies.boss.startX;
+      this.bossZ = isLabyrinth ? this.currentLevel.arena.minZ + 6 : MISSION_CONFIG.enemies.boss.startZ;
+      this.bossHp = Math.round(
+        MISSION_CONFIG.enemies.boss.maxHp *
+          this.currentLevel.modifiers.bossHpMult *
+          this.difficultyScaling.bossHpMult *
+          (0.85 + waveNum * 0.08),
+      );
+      this.bossRig.root.visible = true;
+      this.bossRig.root.position.set(this.bossX, 0, this.bossZ);
+      this.launchBossPhase();
+      this.queueSpawns([
+        { type: 'exploder', x: -4, z: this.bossZ + 6, delay: 1.5 },
+        { type: 'repair_drone', x: 4, z: this.bossZ + 6, delay: 2.0 },
+      ]);
+      return;
+    }
+
+    this.phase = 'STAGE_COMBAT';
+    this.queueSpawns(this.buildEndlessWaveSpawns(waveNum));
+    this.sound.playRelayAction('charged');
+    this.setBanner(`Sonsuz Mod · Dalga ${waveNum} başlıyor!`, 3.0);
+    this.emitHud();
   }
 
   private startCombatStage(stageNum: number): void {
@@ -4543,6 +5500,12 @@ export class Sector07Engine {
     this.phase = 'BOSS';
     this.bossState = 'ADVANCING';
     this.sound.playBossTelegraph();
+    if (this.activeMutator === 'twin_boss') {
+      this.queueSpawns([
+        { type: 'shield_heavy', x: -5, z: this.bossZ + 7, delay: 1.0 },
+        { type: 'repair_drone', x: 5, z: this.bossZ + 7, delay: 1.4 },
+      ]);
+    }
     this.setBanner(
       `Boss Savaşı: ${this.currentLevel.bossTheme.name} arenaya giriyor! Darbeden sıyrıl, çekirdeği vur.`,
       4.8,
@@ -4551,7 +5514,6 @@ export class Sector07Engine {
   }
 
   private spawnFieldStations(): void {
-    // Replace any uncollected older stations with fresh ones
     for (const st of this.fieldStations) {
       this.scene.remove(st.visual.group);
     }
@@ -4615,11 +5577,32 @@ export class Sector07Engine {
     if (this.pendingNextStage !== null) return;
     const noActiveWaveEnemies = this.enemies.length === 0 && this.pendingSpawns.length === 0;
 
+    if (this.endlessMode && this.phase === 'STAGE_COMBAT') {
+      if (noActiveWaveEnemies) {
+        this.endlessScore += 350 + this.endlessWave * 50;
+        this.matchCredits += 70;
+        if (this.endlessWave % 3 === 0) {
+          this.spawnFieldStations();
+          this.spawnParachuteAirdrop(0, this.currentLevel.sockets.B.z - 6.5);
+        }
+        this.pendingNextStage = this.endlessWave + 1;
+        this.stageIntermissionTimer = 2.8;
+        this.callbacks.onGameEvent?.({
+          type: 'stage_clear',
+          stage: this.endlessWave,
+          difficultyMult: this.difficultyScaling.difficultyMult,
+        });
+        this.setBanner(`Dalga ${this.endlessWave} temizlendi! Dalga ${this.endlessWave + 1} yaklaşıyor...`, 2.6);
+        this.emitHud();
+      }
+      return;
+    }
+
     if (this.phase === 'WAVE1_DEFEND_A') {
-      // Kısım 1: Unlock transport to B once Stage 1 enemies are cleared AND Relay A charge reaches 100%!
       if (noActiveWaveEnemies && this.relayCharge >= 100) {
         this.completedWaves = 1;
         this.currentStage = 2;
+        this.matchCredits += 60;
         this.phase = 'TRANSPORT_TO_B';
         this.queueSpawns(this.currentLevel.waves.wave2Transit);
         this.sound.playRelayAction('charged');
@@ -4627,9 +5610,9 @@ export class Sector07Engine {
         this.emitHud();
       }
     } else if (this.phase === 'WAVE2_DEFEND_B') {
-      // Kısım 2: Once Relay is installed at B and Stage 2 enemies are cleared -> advance to Kısım 3
       if (this.relayState === 'DEPLOYED_B' && noActiveWaveEnemies) {
         this.completedWaves = 2;
+        this.matchCredits += 65;
         this.pendingNextStage = 3;
         this.stageIntermissionTimer = 1.6;
         this.setBanner('Kısım 2/10 tamamlandı! Kısım 3 hazırlanıyor...', 1.8);
@@ -4639,6 +5622,7 @@ export class Sector07Engine {
       if (noActiveWaveEnemies) {
         const cleared = this.currentStage;
         this.completedWaves = cleared;
+        this.matchCredits += 70;
 
         if (cleared >= 10) {
           this.pendingNextStage = 'BOSS';
@@ -4651,7 +5635,6 @@ export class Sector07Engine {
           this.setBanner('10 Kısım tamamlandı! Ana Boss arenaya yaklaşıyor...', 2.6);
           this.emitHud();
         } else if (cleared % 3 === 0) {
-          // Every 3 stages (after Kısım 3, 6, 9): spawn Healing & Power-Up Stations + PUBG Airdrop Supply Crate!
           this.spawnFieldStations();
           this.spawnAirdropSupplyCrate();
           this.pendingNextStage = cleared + 1;
@@ -4663,7 +5646,7 @@ export class Sector07Engine {
             difficultyMult: this.difficultyScaling.difficultyMult,
           });
           this.setBanner(
-            `Kısım ${cleared}/10 tamamlandı! İyileştirme, Güç Noktası ve İkmal Sandığı (Sv.${cleared >= 6 ? 3 : 2}) indirildi!`,
+            `Kısım ${cleared}/10 tamamlandı! İyileştirme, Güç Noktası ve Paraşüt İkmali (Sv.${cleared >= 6 ? 3 : 2}) indirildi!`,
             4.6,
           );
           this.emitHud();
@@ -4793,6 +5776,338 @@ export class Sector07Engine {
     return dist <= MISSION_CONFIG.relay.ringRadius;
   }
 
+  // ---- Tactical Systems: Auto-Turrets, Parachute Airdrops, Dynamic Weather, Pings, Revive & Telemetry ----
+
+  private deployAutoTurret(): void {
+    const fwdX = -Math.sin(this.camYaw) * 2.1;
+    const fwdZ = -Math.cos(this.camYaw) * 2.1;
+    const pos = this.findClearSpawnPoint(this.playerX + fwdX, this.playerZ + fwdZ, 0.9);
+    const visual = createAutoTurretVisual();
+    visual.root.position.set(pos.x, 0, pos.z);
+    this.scene.add(visual.root);
+    const maxLife = this.operativeRole === 'engineer' ? 45 : 35;
+    this.turrets.push({
+      id: nextLootUid('turret'),
+      x: pos.x,
+      z: pos.z,
+      life: maxLife,
+      maxLife,
+      fireTimer: 0.3,
+      flash: 0,
+      visual,
+    });
+    this.spawnImpactSparks(pos.x, 0.8, pos.z, 'blue', 10);
+  }
+
+  private updateAutoTurrets(dt: number): void {
+    const role = OPERATIVE_ROLES[this.operativeRole];
+    for (let i = this.turrets.length - 1; i >= 0; i--) {
+      const t = this.turrets[i];
+      t.life -= dt;
+      if (t.flash > 0) t.flash = Math.max(0, t.flash - dt * 5);
+      if (t.life <= 0) {
+        this.spawnImpactSparks(t.x, 0.85, t.z, 'blue', 8);
+        this.scene.remove(t.visual.root);
+        t.visual.dispose();
+        this.turrets.splice(i, 1);
+        continue;
+      }
+
+      let targetX = 0;
+      let targetY = 1.1;
+      let targetZ = 0;
+      let hasTarget = false;
+      let bestDistSq = 25 * 25;
+
+      for (const e of this.enemies) {
+        const dx = e.x - t.x;
+        const dz = e.z - t.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          const ey = e.type === 'scout' || e.type === 'repair_drone' ? e.visual.bodyGroup.position.y : 1.1;
+          if (this.hasLineOfSight(t.x, 1.12, t.z, e.x, ey, e.z)) {
+            bestDistSq = dSq;
+            targetX = e.x;
+            targetY = ey;
+            targetZ = e.z;
+            hasTarget = true;
+          }
+        }
+      }
+
+      if (!hasTarget && this.phase === 'BOSS' && this.bossState !== 'DEFEATED') {
+        const bdx = this.bossX - t.x;
+        const bdz = this.bossZ - t.z;
+        if (bdx * bdx + bdz * bdz <= 32 * 32) {
+          targetX = this.bossX;
+          targetY = 3.8;
+          targetZ = this.bossZ;
+          hasTarget = true;
+        }
+      }
+
+      let desiredYaw = t.visual.headGroup.rotation.y + dt * 1.1;
+      if (hasTarget) {
+        desiredYaw = Math.atan2(-(targetX - t.x), -(targetZ - t.z));
+        t.fireTimer -= dt;
+        if (t.fireTimer <= 0) {
+          t.fireTimer = 0.42;
+          t.flash = 1.0;
+          const dx = targetX - t.x;
+          const dy = targetY - 1.12;
+          const dz = targetZ - t.z;
+          const len = Math.hypot(dx, dy, dz) || 1;
+          const dmg = Math.round(16 * role.turretDamageMult * this.upgradeBonuses.damageMult);
+          this.spawnProjectile(true, t.x, 1.12, t.z, (dx / len) * 44, (dy / len) * 44, (dz / len) * 44, dmg, 0);
+          this.sound.playTurretShot();
+        }
+      }
+      t.visual.updateAnim(dt, this.elapsedTotal, desiredYaw, t.flash);
+    }
+  }
+
+  private spawnParachuteAirdrop(rawX: number, rawZ: number): void {
+    const pos = this.findClearSpawnPoint(rawX, rawZ, 1.4);
+    const visual = createAirdropParachuteVisual();
+    visual.root.position.set(pos.x, 24, pos.z);
+    this.scene.add(visual.root);
+    this.parachuteAirdrops.push({ x: pos.x, y: 24, z: pos.z, visual });
+  }
+
+  private updateParachuteAirdrops(dt: number): void {
+    for (let i = this.parachuteAirdrops.length - 1; i >= 0; i--) {
+      const ad = this.parachuteAirdrops[i];
+      ad.y -= 5.8 * dt;
+      ad.visual.root.position.set(ad.x, Math.max(0, ad.y), ad.z);
+      ad.visual.canopy.rotation.z = Math.sin(this.elapsedTotal * 2.4 + i) * 0.1;
+      if (ad.y <= 0.15) {
+        this.scene.remove(ad.visual.root);
+        ad.visual.dispose();
+        this.parachuteAirdrops.splice(i, 1);
+
+        // Unpack into 3 original 3D Tier-3 equipment items (NO crates left on ground!)
+        const tier: GearTier = this.currentStage >= 5 || this.endlessWave >= 4 ? 3 : 2;
+        const mainPool: InventoryItem[] = [
+          createArmorLootItem('helmet', tier),
+          createArmorLootItem('vest', tier),
+          createShieldCoreLootItem(tier),
+          createBackpackLootItem(tier),
+          createWeaponLootItem('dmr_sniper'),
+        ];
+        const attPool: AttachmentId[] = ['extended_mag', 'compensator', 'holo_sight', 'laser_grip'];
+        const pickedMain = mainPool[Math.floor(Math.random() * mainPool.length)];
+        const pickedAtt = attPool[Math.floor(Math.random() * attPool.length)];
+
+        this.spawnGroundLootItem(ad.x, ad.z, pickedMain, true);
+        this.spawnGroundLootItem(ad.x + 1.45, ad.z + 0.5, createAttachmentLootItem(pickedAtt), true);
+        this.spawnGroundLootItem(ad.x - 1.45, ad.z + 0.5, createConsumableLootItem('adrenaline', 1), false);
+        this.spawnImpactSparks(ad.x, 0.7, ad.z, 'gold', 18);
+        this.sound.playPickup();
+        this.setBanner('Paraşüt İkmali yere indi! Seviye 3 ekipman & silah eklentisi hazır.', 3.2);
+      }
+    }
+  }
+
+  private updateWeatherAndEvents(dt: number): void {
+    if (this.weatherTimer > 0) {
+      this.weatherTimer = Math.max(0, this.weatherTimer - dt);
+      if (this.weatherEvent === 'sandstorm' && Math.random() < dt * 7) {
+        this.spawnImpactSparks(
+          this.playerX + (Math.random() - 0.5) * 18,
+          1.2 + Math.random() * 2.4,
+          this.playerZ + (Math.random() - 0.5) * 18,
+          'gold',
+          1,
+        );
+      }
+      if (this.weatherTimer === 0) {
+        this.weatherEvent = 'clear';
+        this.weatherCooldown = 46 + Math.random() * 14;
+        if (this.scene.fog instanceof THREE.Fog) {
+          this.scene.fog.color.setHex(this.currentLevel.sky.fogHex);
+          this.scene.fog.near = this.currentLevel.sky.fogNear;
+          this.scene.fog.far = this.currentLevel.sky.fogFar;
+        }
+      }
+    } else if (this.phase !== 'READY' && this.phase !== 'VICTORY' && this.phase !== 'DEFEAT') {
+      this.weatherCooldown -= dt;
+      if (this.weatherCooldown <= 0) {
+        const roll = Math.random();
+        if (roll < 0.36) {
+          this.weatherEvent = 'sandstorm';
+          this.weatherTimer = 18;
+          if (this.scene.fog instanceof THREE.Fog) {
+            this.scene.fog.color.setHex(0xc99658);
+            this.scene.fog.near = 14;
+            this.scene.fog.far = 68;
+          }
+          this.setBanner(`${WEATHER_EVENT_META.sandstorm.label}: ${WEATHER_EVENT_META.sandstorm.detail}`, 3.8);
+        } else if (roll < 0.7) {
+          this.weatherEvent = 'emp_storm';
+          this.weatherTimer = 15;
+          if (this.scene.fog instanceof THREE.Fog) {
+            this.scene.fog.color.setHex(0x645096);
+            this.scene.fog.near = 20;
+            this.scene.fog.far = 90;
+          }
+          this.setBanner(`${WEATHER_EVENT_META.emp_storm.label}: ${WEATHER_EVENT_META.emp_storm.detail}`, 3.8);
+        } else {
+          this.weatherEvent = 'airdrop';
+          this.weatherTimer = 10;
+          const dropX = (Math.random() - 0.5) * 8;
+          const dropZ = (this.currentLevel.sockets.A.z + this.currentLevel.sockets.B.z) * 0.5;
+          this.spawnParachuteAirdrop(dropX, dropZ);
+          this.setBanner(`${WEATHER_EVENT_META.airdrop.label}: ${WEATHER_EVENT_META.airdrop.detail}`, 3.8);
+        }
+      }
+    }
+  }
+
+  private spawnPingBeacon(
+    senderName: string,
+    kind: 'enemy' | 'loot' | 'defend' | 'help',
+    x: number,
+    z: number,
+  ): void {
+    const colorHex =
+      kind === 'enemy' ? 0xf43f5e : kind === 'loot' ? 0xfacc15 : kind === 'help' ? 0xf97316 : 0x38bdf8;
+    const visual = createPingBeaconVisual(colorHex);
+    visual.root.position.set(x, 0, z);
+    this.scene.add(visual.root);
+    this.pingBeacons.push({
+      id: nextLootUid('ping'),
+      senderName,
+      kind,
+      x,
+      z,
+      life: 9.0,
+      visual,
+    });
+    if (this.pingBeacons.length > 5) {
+      const oldest = this.pingBeacons.shift();
+      if (oldest) {
+        this.scene.remove(oldest.visual.root);
+        oldest.visual.dispose();
+      }
+    }
+  }
+
+  private updatePingBeacons(dt: number): void {
+    for (let i = this.pingBeacons.length - 1; i >= 0; i--) {
+      const pb = this.pingBeacons[i];
+      pb.life -= dt;
+      pb.visual.diamond.rotation.y += dt * 3.0;
+      pb.visual.diamond.position.y = 2.2 + Math.sin(this.elapsedTotal * 4.5 + i) * 0.22;
+      if (pb.life <= 0) {
+        this.scene.remove(pb.visual.root);
+        pb.visual.dispose();
+        this.pingBeacons.splice(i, 1);
+      }
+    }
+  }
+
+  private pushCommLog(senderName: string, text: string, cssColor = '#38bdf8'): void {
+    this.commsLog.push({
+      id: this.nextTelemetryId++,
+      sender: senderName,
+      message: text,
+      cssColor,
+      timeLeft: 6.5,
+    });
+    if (this.commsLog.length > 4) {
+      this.commsLog.shift();
+    }
+  }
+
+  private pushFloatingDamage(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    amount: number,
+    crit: boolean,
+    shielded: boolean,
+  ): void {
+    this.floatingDamages.push({
+      id: nextLootUid('fd'),
+      worldX: worldX + (Math.random() - 0.5) * 0.45,
+      worldY,
+      worldZ: worldZ + (Math.random() - 0.5) * 0.45,
+      amount,
+      crit,
+      shielded,
+      life: 0.72,
+      maxLife: 0.72,
+    });
+    if (this.floatingDamages.length > 14) {
+      this.floatingDamages.shift();
+    }
+  }
+
+  private updateCombatTelemetry(dt: number): void {
+    for (let i = this.floatingDamages.length - 1; i >= 0; i--) {
+      const fd = this.floatingDamages[i];
+      fd.life -= dt;
+      fd.worldY += dt * 1.15;
+      if (fd.life <= 0) this.floatingDamages.splice(i, 1);
+    }
+    for (let i = this.damageIndicators.length - 1; i >= 0; i--) {
+      this.damageIndicators[i].life -= dt;
+      if (this.damageIndicators[i].life <= 0) this.damageIndicators.splice(i, 1);
+    }
+    for (let i = this.commsLog.length - 1; i >= 0; i--) {
+      this.commsLog[i].timeLeft -= dt;
+      if (this.commsLog[i].timeLeft <= 0) this.commsLog.splice(i, 1);
+    }
+  }
+
+  private updateCoopRevive(dt: number): void {
+    if (!this.multiplayerActive || this.remotePlayers.size === 0) {
+      this.revivingUid = null;
+      this.reviveProgress = 0;
+      return;
+    }
+    let nearestDowned: RemoteSquadEntity | null = null;
+    let bestDist = 3.6;
+    for (const ent of this.remotePlayers.values()) {
+      if (!ent.player.downed) continue;
+      const d = Math.hypot(this.playerX - ent.x, this.playerZ - ent.z);
+      if (d < bestDist) {
+        bestDist = d;
+        nearestDowned = ent;
+      }
+    }
+    if (!nearestDowned || !this.keys.has('KeyH')) {
+      this.revivingUid = null;
+      this.reviveProgress = 0;
+      return;
+    }
+
+    const reviveSpeedMult = this.operativeRole === 'medic' ? 1.4 : 1.0;
+    const reviveTime = 3.2 / reviveSpeedMult;
+    if (this.revivingUid !== nearestDowned.player.uid) {
+      this.revivingUid = nearestDowned.player.uid;
+      this.reviveProgress = 0;
+    }
+    this.reviveProgress = Math.min(1, this.reviveProgress + dt / reviveTime);
+    if (this.reviveProgress >= 1) {
+      this.multiplayerClient?.sendRevive(nearestDowned.player.uid);
+      this.sound.playPickup();
+      this.setBanner(`${nearestDowned.player.displayName} ayağa kaldırıldı!`, 2.6);
+      this.revivingUid = null;
+      this.reviveProgress = 0;
+    }
+  }
+
+  private projectWorldToScreen(wx: number, wy: number, wz: number): { x: number; y: number; visible: boolean } {
+    _vecC.set(wx, wy, wz).project(this.camera);
+    const visible = _vecC.z >= -1 && _vecC.z <= 1;
+    return {
+      x: (_vecC.x * 0.5 + 0.5) * 100,
+      y: (-_vecC.y * 0.5 + 0.5) * 100,
+      visible,
+    };
+  }
+
   // ---- HUD Snapshot Construction ----
 
   private buildHudSnapshot(): HudSnapshot {
@@ -4807,7 +6122,7 @@ export class Sector07Engine {
     let relayPrompt: RelayPromptAction = 'NONE';
     let relayPromptHint = '';
 
-    if (this.isPlayingPhase()) {
+    if (this.isPlayingPhase() && !this.endlessMode) {
       if (isCarrying) {
         if (this.phase === 'TRANSPORT_TO_B' && distToB <= MISSION_CONFIG.relay.installBRadius) {
           relayPrompt = 'INSTALL_B';
@@ -4822,48 +6137,55 @@ export class Sector07Engine {
       }
     }
 
-    let waveNumber = this.currentStage;
-    let objectiveTitle = 'Kısım 1 · Hattı Kur';
-    let objectiveDetail = 'A yuvası halkasında röleyi %100 şarj et ve makineleri durdur.';
+    let waveNumber = this.endlessMode ? this.endlessWave : this.currentStage;
+    let objectiveTitle = this.endlessMode ? `Sonsuz Mod · Dalga ${this.endlessWave}` : 'Kısım 1 · Hattı Kur';
+    let objectiveDetail = this.endlessMode
+      ? `Skor: ${this.endlessScore} · Her 5 dalgada bir Boss arenaya girer!`
+      : 'A yuvası halkasında röleyi %100 şarj et ve makineleri durdur.';
 
-    if (this.phase === 'WAVE1_DEFEND_A') {
-      waveNumber = 1;
-      objectiveTitle = 'Kısım 1 · Hattı Kur';
-      if (this.relayCharge < 100 && this.enemies.length === 0 && this.pendingSpawns.length === 0) {
-        objectiveDetail = 'Mavi A halkasının içinde kalarak röle şarjını tamamla.';
-      } else if (this.relayCharge >= 100) {
-        objectiveDetail = 'Röle hazır! Kalan makineleri temizle.';
-      } else {
-        objectiveDetail = 'A halkasında şarjı doldur, dışarı çıkıp makineleri temizle.';
+    if (!this.endlessMode) {
+      if (this.phase === 'WAVE1_DEFEND_A') {
+        waveNumber = 1;
+        objectiveTitle = 'Kısım 1 · Hattı Kur';
+        if (this.relayCharge < 100 && this.enemies.length === 0 && this.pendingSpawns.length === 0) {
+          objectiveDetail = 'Mavi A halkasının içinde kalarak röle şarjını tamamla.';
+        } else if (this.relayCharge >= 100) {
+          objectiveDetail = 'Röle hazır! Kalan makineleri temizle.';
+        } else {
+          objectiveDetail = 'A halkasında şarjı doldur, dışarı çıkıp makineleri temizle.';
+        }
+      } else if (this.phase === 'TRANSPORT_TO_B') {
+        waveNumber = 2;
+        objectiveTitle = 'Kısım 2 · Röleyi B Yuvasına Taşı';
+        objectiveDetail = isCarrying
+          ? 'Taşırken ateş kapalı. Siper hattını kullanarak ilerideki B yuvasına ulaş.'
+          : 'Röleyi al (E) ve ilerideki B yuvasına götür.';
+      } else if (this.phase === 'WAVE2_DEFEND_B') {
+        waveNumber = 2;
+        objectiveTitle = 'Kısım 2 · B Hattını Sabitle';
+        objectiveDetail = 'Röle B aktif. Makineleri temizleyerek ilerlemeye devam et.';
+      } else if (this.phase === 'STAGE_COMBAT') {
+        waveNumber = this.currentStage;
+        objectiveTitle = `Kısım ${this.currentStage}/10 · Hattı Savun`;
+        objectiveDetail =
+          this.fieldStations.length > 0
+            ? 'Sahadaki yeşil (Can) ve altın (Güç) noktalarının üzerinden geçip güçlen!'
+            : this.currentStage === 10
+              ? 'Son öncü dalgayı temizle — ardından Ana Boss arenaya girecek.'
+              : 'B yuvasını koru ve gelen tüm makineleri etkisiz hale getir.';
+      } else if (this.phase === 'BOSS') {
+        waveNumber = 10;
+        objectiveTitle = 'Final · Boss Savaşı';
+        objectiveDetail =
+          this.bossState === 'VULNERABLE'
+            ? `${this.currentLevel.bossTheme.name} çekirdeği açık! Göğüs çekirdeğine yoğun ateş et.`
+            : this.bossState === 'TELEGRAPH'
+              ? 'Geniş enerji darbesi geliyor — yerdeki kırmızı halkadan çık!'
+              : `${this.currentLevel.bossTheme.name} darbesinden sıyrıl, açılan çekirdeği vur.`;
       }
-    } else if (this.phase === 'TRANSPORT_TO_B') {
-      waveNumber = 2;
-      objectiveTitle = 'Kısım 2 · Röleyi B Yuvasına Taşı';
-      objectiveDetail = isCarrying
-        ? 'Taşırken ateş kapalı. Siper hattını kullanarak ilerideki B yuvasına ulaş.'
-        : 'Röleyi al (E) ve ilerideki B yuvasına götür.';
-    } else if (this.phase === 'WAVE2_DEFEND_B') {
-      waveNumber = 2;
-      objectiveTitle = 'Kısım 2 · B Hattını Sabitle';
-      objectiveDetail = 'Röle B aktif. Makineleri temizleyerek ilerlemeye devam et.';
-    } else if (this.phase === 'STAGE_COMBAT') {
-      waveNumber = this.currentStage;
-      objectiveTitle = `Kısım ${this.currentStage}/10 · Hattı Savun`;
-      objectiveDetail =
-        this.fieldStations.length > 0
-          ? 'Sahadaki yeşil (Can) ve altın (Güç) noktalarının üzerinden geçip güçlen!'
-          : this.currentStage === 10
-            ? 'Son öncü dalgayı temizle — ardından Ana Boss arenaya girecek.'
-            : 'B yuvasını koru ve gelen tüm makineleri etkisiz hale getir.';
     } else if (this.phase === 'BOSS') {
-      waveNumber = 10;
-      objectiveTitle = 'Final · Boss Savaşı';
-      objectiveDetail =
-        this.bossState === 'VULNERABLE'
-          ? `${this.currentLevel.bossTheme.name} çekirdeği açık! Göğüs çekirdeğine yoğun ateş et.`
-          : this.bossState === 'TELEGRAPH'
-            ? 'Geniş enerji darbesi geliyor — yerdeki kırmızı halkadan çık!'
-            : `${this.currentLevel.bossTheme.name} darbesinden sıyrıl, açılan çekirdeği vur.`;
+      objectiveTitle = `Sonsuz Mod · Dalga ${this.endlessWave} BOSS`;
+      objectiveDetail = `${this.currentLevel.bossTheme.name} çekirdeğini yok et ve +1200 skor kazan!`;
     }
 
     const effectiveDashCd =
@@ -4871,15 +6193,16 @@ export class Sector07Engine {
       this.currentLevel.modifiers.dashCooldownMult *
       this.perks.dashCooldownMult *
       this.upgradeBonuses.dashCooldownMult;
+    const bossMutMult = this.activeMutator === 'twin_boss' ? 1.45 : 1.0;
     const bossMaxHp = Math.round(
       MISSION_CONFIG.enemies.boss.maxHp *
         this.currentLevel.modifiers.bossHpMult *
-        this.difficultyScaling.bossHpMult,
+        this.difficultyScaling.bossHpMult *
+        (this.endlessMode ? 0.85 + this.endlessWave * 0.08 : bossMutMult),
     );
     const maxHp = this.getPlayerMaxHp();
     const maxShield = this.getPlayerMaxShield();
 
-    // Nearby ground loot sorted by proximity for PUBG [F] prompt & Inventory left column
     const nearbyLoot: GroundLootPreview[] = [];
     for (const gl of this.groundLoot) {
       const dist = Math.hypot(this.playerX - gl.x, this.playerZ - gl.z);
@@ -4897,8 +6220,8 @@ export class Sector07Engine {
 
     const inventory: InventorySnapshot = {
       weapons: [
-        this.weaponSlots[0] ? { ...this.weaponSlots[0] } : null,
-        this.weaponSlots[1] ? { ...this.weaponSlots[1] } : null,
+        this.weaponSlots[0] ? { ...this.weaponSlots[0], attachments: { ...(this.weaponSlots[0].attachments || {}) } } : null,
+        this.weaponSlots[1] ? { ...this.weaponSlots[1], attachments: { ...(this.weaponSlots[1].attachments || {}) } } : null,
       ],
       activeWeaponSlot: this.activeWeaponSlot,
       reloading: this.reloadTimer > 0,
@@ -4920,7 +6243,6 @@ export class Sector07Engine {
       activeUse: this.activeUse ? { ...this.activeUse } : null,
     };
 
-    // Squad HUD telemetry (local player + remote squadmates)
     const squadMembers: HudSnapshot['squadMembers'] = this.multiplayerActive
       ? [
           {
@@ -4934,6 +6256,7 @@ export class Sector07Engine {
             helmetTier: this.helmet?.tier ?? 0,
             vestTier: this.vest?.tier ?? 0,
             alive: this.playerHp > 0 && this.phase !== 'DEFEAT',
+            downed: this.downedActive,
             x: this.playerX,
             z: this.playerZ,
             slotIndex: 0,
@@ -4949,12 +6272,91 @@ export class Sector07Engine {
             helmetTier: ent.player.helmetTier,
             vestTier: ent.player.vestTier,
             alive: ent.player.alive,
+            downed: Boolean(ent.player.downed),
             x: ent.x,
             z: ent.z,
             slotIndex: ent.player.slotIndex,
           })),
         ]
       : [];
+
+    // Nearby downed teammate for [H] revive HUD prompt
+    let nearbyDownedMate: HudSnapshot['nearbyDownedMate'] = null;
+    if (this.multiplayerActive && !this.downedActive) {
+      for (const ent of this.remotePlayers.values()) {
+        if (!ent.player.downed) continue;
+        const d = Math.hypot(this.playerX - ent.x, this.playerZ - ent.z);
+        if (d <= 3.6) {
+          nearbyDownedMate = {
+            uid: ent.player.uid,
+            displayName: ent.player.displayName,
+            progress: this.revivingUid === ent.player.uid ? this.reviveProgress : 0,
+          };
+          break;
+        }
+      }
+    }
+
+    const pingColorFor = (kind: ActivePingBeacon['kind']): string =>
+      kind === 'enemy' ? '#f43f5e' : kind === 'loot' ? '#fbbf24' : kind === 'help' ? '#34d399' : '#38bdf8';
+    const pingLabelFor = (kind: ActivePingBeacon['kind']): string =>
+      kind === 'enemy' ? 'Düşman' : kind === 'loot' ? 'Ganimet' : kind === 'help' ? 'Yardım' : 'Savun';
+
+    // Project directional damage indicators around center screen
+    const damageIndicators: DamageDirectionIndicator[] = this.damageIndicators.map((di, idx) => {
+      const dx = di.worldX - this.playerX;
+      const dz = di.worldZ - this.playerZ;
+      const worldAngle = Math.atan2(-dx, -dz);
+      const relRad = -(worldAngle - this.camYaw);
+      return {
+        id: idx + 1,
+        angleRad: relRad,
+        intensity: THREE.MathUtils.clamp(di.life / di.maxLife, 0, 1),
+      };
+    });
+
+    // Project floating combat damage numbers
+    const floatingDamages: FloatingDamageNumber[] = [];
+    for (let idx = 0; idx < this.floatingDamages.length; idx++) {
+      const fd = this.floatingDamages[idx];
+      const proj = this.projectWorldToScreen(fd.worldX, fd.worldY, fd.worldZ);
+      if (proj.visible && proj.x >= 5 && proj.x <= 95 && proj.y >= 5 && proj.y <= 92) {
+        floatingDamages.push({
+          id: idx + 1,
+          x: proj.x,
+          y: proj.y,
+          amount: fd.amount,
+          crit: fd.crit,
+          alpha: THREE.MathUtils.clamp(fd.life / fd.maxLife, 0, 1),
+        });
+      }
+    }
+
+    // Project 3D tactical pings onto screen
+    const activePings: TacticalPingHudItem[] = [];
+    for (const pb of this.pingBeacons) {
+      const proj = this.projectWorldToScreen(pb.x, 2.5, pb.z);
+      const dist = Math.round(Math.hypot(pb.x - this.playerX, pb.z - this.playerZ));
+      activePings.push({
+        id: pb.id,
+        kind: pb.kind,
+        label: `${pingLabelFor(pb.kind)} (${dist}m)`,
+        senderName: pb.senderName,
+        x: pb.x,
+        z: pb.z,
+        cssColor: pingColorFor(pb.kind),
+        screenX: THREE.MathUtils.clamp(proj.x, 6, 94),
+        screenY: THREE.MathUtils.clamp(proj.y, 10, 86),
+        inFront: proj.visible,
+      });
+    }
+
+    const commsLog: QuickCommFeedEntry[] = this.commsLog.map((c) => ({
+      id: c.id,
+      sender: c.sender,
+      message: c.message,
+      cssColor: c.cssColor,
+    }));
 
     const arena = this.currentLevel.arena;
     const minimap: HudSnapshot['minimap'] = {
@@ -4987,7 +6389,11 @@ export class Sector07Engine {
         minZ: c.minZ,
         maxZ: c.maxZ,
       })),
+      turrets: this.turrets.map((t) => ({ x: t.x, z: t.z })),
+      pings: this.pingBeacons.map((p) => ({ x: p.x, z: p.z, cssColor: pingColorFor(p.kind) })),
     };
+
+    const mutCdMult = this.activeMutator === 'hyper_swarm' ? 0.65 : 1.0;
 
     return {
       levelId: this.currentLevel.id,
@@ -5001,7 +6407,7 @@ export class Sector07Engine {
       paused: this.paused,
       inventoryOpen: this.inventoryOpen,
       waveNumber,
-      totalWaves: 10,
+      totalWaves: this.endlessMode ? 999 : 10,
       powerLevel: this.powerLevel,
       activeStationsCount: this.fieldStations.length,
       objectiveTitle,
@@ -5033,10 +6439,12 @@ export class Sector07Engine {
         this.dashCooldown > 0
           ? THREE.MathUtils.clamp(this.dashCooldown / effectiveDashCd, 0, 1)
           : 0,
-      canFire: !isCarrying,
-      canDash: !isCarrying && this.dashCooldown <= 0,
+      canFire: !isCarrying && !this.downedActive,
+      canDash: !isCarrying && !this.downedActive && this.dashCooldown <= 0,
       canShield:
         !isCarrying &&
+        !this.downedActive &&
+        maxShield > 0 &&
         (this.shieldActive ||
           (!this.shieldBroken && this.playerShield >= MISSION_CONFIG.player.shieldMinActivate)),
       enemiesRemaining:
@@ -5058,6 +6466,10 @@ export class Sector07Engine {
       isTouchDevice: this.isTouchDevice,
       quality: this.quality,
       muted: this.sound.isMuted(),
+      musicMuted: this.sound.isMusicMuted(),
+      showFps: this.showFps,
+      fps: Math.round(this.fpsSmoothed),
+      resolutionScale: this.resolutionScale,
       elapsedSeconds: Math.floor(this.missionTime),
       multiplayerActive: this.multiplayerActive,
       roomCode: this.roomCode,
@@ -5066,6 +6478,34 @@ export class Sector07Engine {
       difficultyLabel: this.difficultyScaling.label,
       squadMembers,
       minimap,
+      operativeRole: this.operativeRole,
+      activeMutator: this.activeMutator,
+      endlessMode: this.endlessMode,
+      endlessWave: this.endlessWave,
+      endlessScore: this.endlessScore,
+      matchCredits: this.matchCredits,
+      supplyOpen: this.supplyOpen,
+      turretCount: this.turrets.length,
+      maxTurrets: 2,
+      weatherEvent: this.weatherEvent,
+      weatherTimer: Math.ceil(this.weatherTimer),
+      slideCooldownRatio:
+        this.slideCooldown > 0
+          ? THREE.MathUtils.clamp(this.slideCooldown / (3.2 * mutCdMult), 0, 1)
+          : 0,
+      meleeCooldownRatio:
+        this.meleeCooldown > 0
+          ? THREE.MathUtils.clamp(this.meleeCooldown / (1.65 * mutCdMult), 0, 1)
+          : 0,
+      isSliding: this.slideTimer > 0,
+      damageIndicators,
+      floatingDamages,
+      activePings,
+      commsLog,
+      downedState: this.downedActive
+        ? { active: true, timer: Math.ceil(this.downedTimer), maxTimer: this.downedMaxTime, reviverName: '' }
+        : { active: false, timer: 0, maxTimer: this.downedMaxTime, reviverName: '' },
+      nearbyDownedMate,
       abilities: {
         nova: {
           id: 'nova',

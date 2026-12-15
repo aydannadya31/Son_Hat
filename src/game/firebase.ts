@@ -7,11 +7,32 @@ import {
   getRedirectResult,
   setPersistence,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  type Firestore,
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createResilientFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+      },
+      firebaseConfig.firestoreDatabaseId,
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createResilientFirestore();
 export const auth = getAuth(app);
 auth.useDeviceLanguage();
 
@@ -99,12 +120,12 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(
+function buildFirestoreErrorInfo(
   error: unknown,
   operationType: OperationType,
   path: string | null,
-): never {
-  const errInfo: FirestoreErrorInfo = {
+): FirestoreErrorInfo {
+  return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid,
@@ -121,8 +142,83 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+}
+
+export function isFirestoreOfflineError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' ||
+    msg.includes('client is offline') ||
+    msg.includes('could not reach cloud firestore') ||
+    msg.includes('unavailable') ||
+    msg.includes('network error') ||
+    msg.includes('failed to fetch')
+  );
+}
+
+export function logFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): FirestoreErrorInfo {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
+  return errInfo;
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): never {
+  const errInfo = logFirestoreError(error, operationType, path);
   throw new Error(JSON.stringify(errInfo));
+}
+
+export function formatFirestoreUserError(
+  error: unknown,
+  fallback = 'Bulut veritabanı işlemi tamamlanamadı.',
+): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  let inner = raw;
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        inner = parsed.error;
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+  }
+
+  const lower = inner.toLowerCase();
+  if (
+    lower.includes('client is offline') ||
+    lower.includes('could not reach cloud firestore') ||
+    lower.includes('unavailable') ||
+    lower.includes('network')
+  ) {
+    return 'Bulut sunucusuna şu an ulaşılamıyor. İnternet bağlantınızı kontrol edip tekrar deneyin.';
+  }
+  if (lower.includes('missing or insufficient permissions') || lower.includes('permission-denied')) {
+    return 'Bulut erişim izni doğrulanamadı. Google hesabınızla tekrar giriş yapmayı deneyin.';
+  }
+  if (lower.includes('quota') || lower.includes('resource-exhausted')) {
+    return 'Bulut sunucu kapasitesi geçici olarak dolu. Biraz sonra tekrar deneyin.';
+  }
+  if (inner.includes('auth/')) {
+    return formatFirebaseAuthError(error);
+  }
+  if (!inner || inner.trim().startsWith('{')) {
+    return fallback;
+  }
+  return inner;
 }
 
 export async function testConnection(): Promise<void> {

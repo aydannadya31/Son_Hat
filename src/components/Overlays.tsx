@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
@@ -8,14 +9,18 @@ import {
   ChevronRight,
   Coins,
   Home,
+  Infinity as InfinityIcon,
   LogIn,
   LogOut,
   Map as MapIcon,
+  Music,
   Play,
   RotateCw,
   Save,
+  Shield,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Target,
   Trash2,
   TrendingUp,
@@ -44,10 +49,17 @@ import type {
   UpgradeKey,
 } from '../game/progression';
 import { SKILL_TREE_NODES, type SkillId } from '../game/skills';
+import {
+  type MutatorId,
+  OPERATIVE_ROLES,
+  type OperativeRoleId,
+  WEEKLY_MUTATORS,
+} from '../game/tacticalSystems';
 import type { HudSnapshot, LevelConfig, QualityLevel } from '../game/types';
 import { AchievementsModal } from './AchievementsModal';
 import { ArmoryModal } from './ArmoryModal';
 import { DailyBountiesModal } from './DailyBountiesModal';
+import { ModesAndLeaderboardModal, type OpsHubTab } from './ModesAndLeaderboardModal';
 import { MultiplayerLobbyModal } from './MultiplayerLobbyModal';
 import { ProgressionModal } from './ProgressionModal';
 import { SkillTreeModal } from './SkillTreeModal';
@@ -84,6 +96,9 @@ interface OverlaysProps {
   onLaunchCoopMatch: (room: CoopRoomData) => void;
   onDisconnectRoomSocket: () => void;
   onStart: () => void;
+  onStartEndless: () => void;
+  onSelectRole: (roleId: OperativeRoleId) => void;
+  onSelectMutator: (mutatorId: MutatorId) => void;
   onResume: () => void;
   onRestart: () => void;
   onResumeSavedSession: () => void;
@@ -93,6 +108,9 @@ interface OverlaysProps {
   onNextLevel: () => void;
   onQualityChange: (q: QualityLevel) => void;
   onToggleMute: () => void;
+  onToggleMusicMute: () => void;
+  onToggleShowFps: () => void;
+  onResolutionScaleChange: (scale: number) => void;
   onLoadoutChange: (partial: Partial<WeaponLoadout>) => void;
 }
 
@@ -128,6 +146,9 @@ export const Overlays: React.FC<OverlaysProps> = ({
   onLaunchCoopMatch,
   onDisconnectRoomSocket,
   onStart,
+  onStartEndless,
+  onSelectRole,
+  onSelectMutator,
   onResume,
   onRestart,
   onResumeSavedSession,
@@ -137,6 +158,9 @@ export const Overlays: React.FC<OverlaysProps> = ({
   onNextLevel,
   onQualityChange,
   onToggleMute,
+  onToggleMusicMute,
+  onToggleShowFps,
+  onResolutionScaleChange,
   onLoadoutChange,
 }) => {
   const [showLevelSelect, setShowLevelSelect] = useState(false);
@@ -146,8 +170,11 @@ export const Overlays: React.FC<OverlaysProps> = ({
   const [showMultiplayer, setShowMultiplayer] = useState(false);
   const [showBounties, setShowBounties] = useState(false);
   const [showSkillTree, setShowSkillTree] = useState(false);
+  const [opsHubTab, setOpsHubTab] = useState<OpsHubTab | null>(null);
 
   const claimableDailyCount = countClaimableDailyRewards(dailyBounties);
+  const activeRole = OPERATIVE_ROLES[hud.operativeRole];
+  const activeMut = WEEKLY_MUTATORS[hud.activeMutator];
 
   if (webglError) {
     return (
@@ -245,6 +272,21 @@ export const Overlays: React.FC<OverlaysProps> = ({
         loadout={hud.loadout}
         onEquipReward={onLoadoutChange}
         onClose={() => setShowAchievements(false)}
+      />
+    );
+  }
+
+  if (opsHubTab) {
+    return (
+      <ModesAndLeaderboardModal
+        initialTab={opsHubTab}
+        selectedRole={hud.operativeRole}
+        activeMutator={hud.activeMutator}
+        currentUid={profile?.uid}
+        onSelectRole={onSelectRole}
+        onSelectMutator={onSelectMutator}
+        onStartEndless={onStartEndless}
+        onClose={() => setOpsHubTab(null)}
       />
     );
   }
@@ -458,10 +500,10 @@ export const Overlays: React.FC<OverlaysProps> = ({
 
         {/* Google Auth Error Banner on Title Screen (prevents silent sign-in failure) */}
         {authError && (
-          <div className="max-w-xl bg-[#241118]/95 border border-rose-400/55 rounded-lg px-4 py-2.5 flex items-start justify-between gap-3 text-xs text-rose-100">
-            <div className="flex items-start gap-2 leading-relaxed">
+          <div className="w-full max-w-xl overflow-hidden bg-[#241118]/95 border border-rose-400/55 rounded-lg px-4 py-2.5 flex items-start justify-between gap-3 text-xs text-rose-100">
+            <div className="flex items-start gap-2 leading-relaxed min-w-0 flex-1">
               <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
-              <span>{authError}</span>
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{authError}</span>
             </div>
             {onDismissAuthError && (
               <button
@@ -515,12 +557,12 @@ export const Overlays: React.FC<OverlaysProps> = ({
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1 text-[11px] text-slate-300 pt-2 border-t border-slate-700/60">
-            <div><strong className="text-slate-100">WASD</strong> · Hareket</div>
-            <div><strong className="text-slate-100">Sol Tık / R</strong> · Ateş &amp; Şarjör</div>
+            <div><strong className="text-slate-100">WASD / Ctrl</strong> · Hareket &amp; Kayma</div>
+            <div><strong className="text-slate-100">Sol Tık / G</strong> · Ateş &amp; Enerji Bıçağı</div>
             <div><strong className="text-slate-100">Q / Sağ Tık</strong> · Kalkan</div>
-            <div><strong className="text-slate-100">Tab / F</strong> · Çanta &amp; Ganimet</div>
-            <div><strong className="text-slate-100">X / C / V</strong> · Yetenekler</div>
-            <div><strong className="text-slate-100">Shift / E</strong> · Sıyrıl &amp; Röle</div>
+            <div><strong className="text-slate-100">Tab / B</strong> · Çanta &amp; Saha İkmali</div>
+            <div><strong className="text-slate-100">X / C / V</strong> · Aktif Yetenekler</div>
+            <div><strong className="text-slate-100">T / H / E</strong> · İşaret, Kaldır &amp; Röle</div>
           </div>
 
           {savedSession && (
@@ -575,6 +617,28 @@ export const Overlays: React.FC<OverlaysProps> = ({
             >
               <Users className="w-4 h-4 text-sky-300 shrink-0" />
               4 Kişilik Çok Oyunculu Operasyon (Büyük Labirent)
+            </button>
+
+            {/* Operative Role / Mutators / Endless Mode & Leaderboard Row */}
+            <button
+              type="button"
+              onClick={() => setOpsHubTab('roles')}
+              className="px-3.5 py-2.5 rounded-lg bg-[#121e33] hover:bg-[#1a2b48] text-slate-100 border border-sky-400/45 font-display font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Shield className="w-4 h-4 shrink-0" style={{ color: activeRole.accentColor }} />
+              <span>Sınıf: {activeRole.name}</span>
+              {hud.activeMutator !== 'none' && (
+                <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: activeMut.accentColor }} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOpsHubTab('endless')}
+              className="px-3.5 py-2.5 rounded-lg bg-[#23121d] hover:bg-[#311829] text-rose-200 border border-rose-400/55 font-display font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <InfinityIcon className="w-4 h-4 text-rose-300 shrink-0" />
+              <span>Sonsuz Mod &amp; Liderlik</span>
             </button>
 
             {/* Skill Tree & Daily Bounties Row */}
@@ -710,6 +774,54 @@ export const Overlays: React.FC<OverlaysProps> = ({
               >
                 {hud.muted ? 'Kapalı' : 'Açık'}
               </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm text-slate-200 flex items-center gap-2">
+                <Music className="w-4 h-4 text-amber-300" />
+                Dinamik Savaş Müziği
+              </span>
+              <button
+                type="button"
+                onClick={onToggleMusicMute}
+                className="px-3 py-1.5 rounded-lg bg-[#0a101b] border border-slate-700 text-xs font-medium text-slate-200 hover:text-white cursor-pointer"
+              >
+                {hud.musicMuted ? 'Kapalı' : 'Açık'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm text-slate-200 flex items-center gap-2">
+                <Activity className="w-4 h-4 text-emerald-400" />
+                FPS Göstergesi &amp; Ölçek
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onToggleShowFps}
+                  className={`px-2.5 py-1 rounded-md border text-xs font-mono-num font-semibold cursor-pointer ${
+                    hud.showFps
+                      ? 'bg-emerald-400/20 border-emerald-400 text-emerald-200'
+                      : 'bg-[#0a101b] border-slate-700 text-slate-400'
+                  }`}
+                >
+                  FPS
+                </button>
+                {[0.75, 1, 1.25].map((scale) => (
+                  <button
+                    key={scale}
+                    type="button"
+                    onClick={() => onResolutionScaleChange(scale)}
+                    className={`px-2 py-1 rounded-md border text-[11px] font-mono-num font-semibold cursor-pointer ${
+                      Math.abs(hud.resolutionScale - scale) < 0.05
+                        ? 'bg-sky-400 border-sky-300 text-slate-950'
+                        : 'bg-[#0a101b] border-slate-700 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {scale}x
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -861,25 +973,61 @@ export const Overlays: React.FC<OverlaysProps> = ({
           </div>
 
           <div className="grid grid-cols-3 gap-3 py-4 border-y border-slate-700/60 text-center">
-            <div>
-              <div className="text-xs text-slate-400">Tamamlanan Kısım</div>
-              <div className="font-display font-mono-num text-xl font-bold text-white mt-0.5">
-                {hud.completedWaves}/{hud.totalWaves}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-400">Vurulan Makine</div>
-              <div className="font-display font-mono-num text-xl font-bold text-white mt-0.5">
-                {hud.enemiesDefeated}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-400">Süre</div>
-              <div className="font-display font-mono-num text-xl font-bold text-white mt-0.5">
-                {formattedTime}
-              </div>
-            </div>
+            {hud.endlessMode ? (
+              <>
+                <div>
+                  <div className="text-xs text-slate-400">Sonsuz Skor</div>
+                  <div className="font-display font-mono-num text-xl font-bold text-amber-300 mt-0.5">
+                    {hud.endlessScore.toLocaleString('tr-TR')}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-400">Ulaşılan Dalga</div>
+                  <div className="font-display font-mono-num text-xl font-bold text-rose-300 mt-0.5">
+                    D{hud.endlessWave}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-400">İmha</div>
+                  <div className="font-display font-mono-num text-xl font-bold text-white mt-0.5">
+                    {hud.enemiesDefeated}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <div className="text-xs text-slate-400">Tamamlanan Kısım</div>
+                  <div className="font-display font-mono-num text-xl font-bold text-white mt-0.5">
+                    {hud.completedWaves}/{hud.totalWaves}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-400">Vurulan Makine</div>
+                  <div className="font-display font-mono-num text-xl font-bold text-white mt-0.5">
+                    {hud.enemiesDefeated}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-400">Süre</div>
+                  <div className="font-display font-mono-num text-xl font-bold text-white mt-0.5">
+                    {formattedTime}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
+
+          {hud.endlessMode && (
+            <button
+              type="button"
+              onClick={() => setOpsHubTab('endless')}
+              className="w-full py-2.5 px-4 rounded-lg bg-amber-400/18 hover:bg-amber-400/28 border border-amber-400/55 text-amber-200 font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <Trophy className="w-4 h-4 text-amber-300" />
+              Küresel Liderlik Tablosunu Görüntüle
+            </button>
+          )}
 
           <div className="space-y-2.5">
             {victory && nextLevel && (

@@ -15,6 +15,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { formatFirestoreUserError } from '../game/firebase';
 import { COOP_DEFAULT_LEVEL_ID, LEVELS } from '../game/levels';
 import {
   type CoopRoomData,
@@ -73,9 +74,12 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   // Subscribe to open rooms when signed in and not yet inside a room
   useEffect(() => {
     if (!user || activeRoom) return;
-    const unsub = subscribeOpenCoopRooms((list) => {
-      setOpenRooms(list);
-    });
+    const unsub = subscribeOpenCoopRooms(
+      (list) => {
+        setOpenRooms(list);
+      },
+      (msg) => setErrorMsg(msg),
+    );
     return () => unsub();
   }, [user, activeRoom]);
 
@@ -100,6 +104,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         }
       },
       (list) => setMembers(list),
+      (msg) => setErrorMsg(msg),
     );
     return () => unsub();
   }, [user, activeRoom?.id]);
@@ -114,7 +119,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       onActiveRoomChange(room);
       onConnectRoomSocket(room);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Oda oluşturulamadı.');
+      setErrorMsg(formatFirestoreUserError(err, 'Oda oluşturulamadı.'));
     } finally {
       setBusy(false);
     }
@@ -129,7 +134,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       onActiveRoomChange(room);
       onConnectRoomSocket(room);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Odaya katılınamadı.');
+      setErrorMsg(formatFirestoreUserError(err, 'Odaya katılınamadı.'));
     } finally {
       setBusy(false);
     }
@@ -146,7 +151,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       onConnectRoomSocket(room);
       setJoinCode('');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Kod ile odaya girilemedi.');
+      setErrorMsg(formatFirestoreUserError(err, 'Kod ile odaya girilemedi.'));
     } finally {
       setBusy(false);
     }
@@ -161,7 +166,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       await leaveCoopRoom(user.uid, activeRoom);
       onActiveRoomChange(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Odadan çıkılamadı.');
+      setErrorMsg(formatFirestoreUserError(err, 'Odadan çıkılamadı.'));
     } finally {
       setBusy(false);
     }
@@ -174,7 +179,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     try {
       await setMemberReady(activeRoom.id, user.uid, nextReady);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Hazır durumu güncellenemedi.');
+      setErrorMsg(formatFirestoreUserError(err, 'Hazır durumu güncellenemedi.'));
     }
   };
 
@@ -185,7 +190,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     try {
       await updateCoopRoomMap(activeRoom.id, map.id, map.name);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Harita değiştirilemedi.');
+      setErrorMsg(formatFirestoreUserError(err, 'Harita değiştirilemedi.'));
     }
   };
 
@@ -198,7 +203,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       await startCoopRoomMatch(activeRoom.id, count);
       onLaunchMatch({ ...activeRoom, playerCount: count, status: 'playing' });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Operasyon başlatılamadı.');
+      setErrorMsg(formatFirestoreUserError(err, 'Operasyon başlatılamadı.'));
     } finally {
       setBusy(false);
     }
@@ -250,7 +255,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
 
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
           {errorMsg && (
-            <div className="rounded-lg border border-rose-400/45 bg-rose-500/12 px-4 py-2.5 text-xs text-rose-200">
+            <div className="rounded-lg border border-rose-400/45 bg-rose-500/12 px-4 py-2.5 text-xs text-rose-200 break-words [overflow-wrap:anywhere]">
               {errorMsg}
             </div>
           )}

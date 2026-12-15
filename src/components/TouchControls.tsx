@@ -10,6 +10,8 @@ import {
   RotateCcw,
   RotateCw,
   Shield,
+  ShoppingBag,
+  Swords,
   Wind,
   X,
 } from 'lucide-react';
@@ -21,9 +23,12 @@ interface TouchControlsProps {
   onLookDelta: (dx: number, dy: number) => void;
   onFireChange: (active: boolean) => void;
   onDash: () => void;
+  onSlide: () => void;
+  onMelee: () => void;
   onToggleShield: () => void;
   onRelayAction: () => void;
   onToggleInventory: () => void;
+  onToggleSupply: () => void;
   onPickupLoot: () => void;
   onReload: () => void;
   onSwitchWeapon: () => void;
@@ -38,9 +43,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onLookDelta,
   onFireChange,
   onDash,
+  onSlide,
+  onMelee,
   onToggleShield,
   onRelayAction,
   onToggleInventory,
+  onToggleSupply,
   onPickupLoot,
   onReload,
   onSwitchWeapon,
@@ -75,7 +83,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       hud.phase === 'WAVE2_DEFEND_B' ||
       hud.phase === 'STAGE_COMBAT' ||
       hud.phase === 'BOSS';
-    if (!playing || hud.paused || hud.inventoryOpen) {
+    if (!playing || hud.paused || hud.inventoryOpen || hud.supplyOpen) {
       movePointerIdRef.current = null;
       lookPointerIdRef.current = null;
       firePointerIdRef.current = null;
@@ -84,7 +92,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       onMove(0, 0);
       onFireChange(false);
     }
-  }, [hud.phase, hud.paused, hud.inventoryOpen, onMove, onFireChange]);
+  }, [hud.phase, hud.paused, hud.inventoryOpen, hud.supplyOpen, onMove, onFireChange]);
 
   const maxJoyRadius = 42;
 
@@ -329,17 +337,58 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             </div>
           )}
 
-          {/* Compact Tactical Row: Bag + Reload + Weapon Swap */}
-          <div className="flex items-center gap-2">
+          {/* Compact Tactical Row: Supply + Bag + Slide + Melee + Weapon Swap + Reload */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onToggleSupply();
+              }}
+              className="pointer-events-auto w-11 h-11 rounded-lg bg-[#191926]/90 border border-amber-400/55 text-amber-200 text-[9px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>İkmal</span>
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onSlide();
+              }}
+              className={`pointer-events-auto w-11 h-11 rounded-lg border text-[9px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none ${
+                hud.slideCooldownRatio <= 0.01
+                  ? 'bg-[#0e1b2d]/90 border-sky-400/55 text-sky-200'
+                  : 'bg-[#0e1624]/65 border-slate-700 text-slate-500'
+              }`}
+            >
+              <Wind className="w-3.5 h-3.5" />
+              <span>Kay</span>
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onMelee();
+              }}
+              className={`pointer-events-auto w-11 h-11 rounded-lg border text-[9px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none ${
+                hud.meleeCooldownRatio <= 0.01
+                  ? 'bg-[#1c1328]/90 border-purple-400/55 text-purple-200'
+                  : 'bg-[#0e1624]/65 border-slate-700 text-slate-500'
+              }`}
+            >
+              <Swords className="w-3.5 h-3.5" />
+              <span>Bıçak</span>
+            </button>
             <button
               type="button"
               onPointerDown={(e) => {
                 e.stopPropagation();
                 onToggleInventory();
               }}
-              className="pointer-events-auto w-12 h-12 rounded-lg bg-[#0e1624]/88 border border-amber-400/45 text-amber-200 text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none"
+              className="pointer-events-auto w-11 h-11 rounded-lg bg-[#0e1624]/88 border border-amber-400/45 text-amber-200 text-[9px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none"
             >
-              <Backpack className="w-4 h-4" />
+              <Backpack className="w-3.5 h-3.5" />
               <span>Çanta</span>
             </button>
             <button
@@ -348,9 +397,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                 e.stopPropagation();
                 onSwitchWeapon();
               }}
-              className="pointer-events-auto w-12 h-12 rounded-lg bg-[#0e1624]/88 border border-sky-400/45 text-sky-200 text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none"
+              className="pointer-events-auto w-11 h-11 rounded-lg bg-[#0e1624]/88 border border-sky-400/45 text-sky-200 text-[9px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none"
             >
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCw className="w-3.5 h-3.5" />
               <span>Silah</span>
             </button>
             <button
@@ -359,9 +408,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                 e.stopPropagation();
                 onReload();
               }}
-              className="pointer-events-auto w-12 h-12 rounded-lg bg-[#0e1624]/88 border border-slate-400/35 text-slate-100 text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none"
+              className="pointer-events-auto w-11 h-11 rounded-lg bg-[#0e1624]/88 border border-slate-400/35 text-slate-100 text-[9px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none"
             >
-              <RotateCw className="w-4 h-4" />
+              <RotateCw className="w-3.5 h-3.5" />
               <span>Şarjör</span>
             </button>
           </div>

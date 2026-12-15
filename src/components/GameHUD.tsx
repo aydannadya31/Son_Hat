@@ -1,11 +1,16 @@
 import React from 'react';
 import {
   Backpack,
+  CloudLightning,
+  Coins,
   Flame,
   Gauge,
   HardHat,
   Heart,
+  HeartPulse,
   Home,
+  Infinity as InfinityIcon,
+  MapPin,
   Package,
   Pause,
   Radar,
@@ -13,7 +18,9 @@ import {
   RotateCw,
   Shield,
   ShieldAlert,
+  ShoppingBag,
   Sparkles,
+  Swords,
   Users,
   Volume2,
   VolumeX,
@@ -27,6 +34,13 @@ import {
   QUICK_CONSUMABLE_ORDER,
   WEAPON_DEFS,
 } from '../game/inventory';
+import {
+  OPERATIVE_ROLES,
+  QUICK_COMMS,
+  type QuickCommId,
+  WEATHER_EVENT_META,
+  WEEKLY_MUTATORS,
+} from '../game/tacticalSystems';
 import type { HudSnapshot } from '../game/types';
 import { MinimapRadar } from './MinimapRadar';
 
@@ -38,6 +52,7 @@ interface GameHUDProps {
   onToggleMute: () => void;
   onRelayAction: () => void;
   onToggleInventory: () => void;
+  onToggleSupply: () => void;
   onPickupNearestLoot: () => void;
   onSwitchWeaponSlot: (slot: 0 | 1) => void;
   onReload: () => void;
@@ -45,6 +60,10 @@ interface GameHUDProps {
   onTriggerNova: () => void;
   onTriggerDrone: () => void;
   onTriggerOverdrive: () => void;
+  onTriggerSlide: () => void;
+  onTriggerMelee: () => void;
+  onTriggerPing: () => void;
+  onQuickComm: (commId: QuickCommId) => void;
 }
 
 const SQUAD_COLORS = ['#38bdf8', '#34d399', '#fbbf24', '#f472b6'];
@@ -57,6 +76,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onToggleMute,
   onRelayAction,
   onToggleInventory,
+  onToggleSupply,
   onPickupNearestLoot,
   onSwitchWeaponSlot,
   onReload,
@@ -64,7 +84,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onTriggerNova,
   onTriggerDrone,
   onTriggerOverdrive,
+  onTriggerSlide,
+  onTriggerMelee,
+  onTriggerPing,
+  onQuickComm,
 }) => {
+  const roleDef = OPERATIVE_ROLES[hud.operativeRole];
+  const mutatorDef = WEEKLY_MUTATORS[hud.activeMutator];
+  const weatherMeta = WEATHER_EVENT_META[hud.weatherEvent];
   const playerPct = Math.max(0, Math.min(100, Math.round((hud.playerHp / hud.playerMaxHp) * 100)));
   const shieldPct = Math.max(
     0,
@@ -144,15 +171,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         <div className="space-y-2 max-w-sm">
           <div className="bg-[#0e1624]/88 border border-slate-400/20 rounded-lg px-3.5 py-2.5">
             <div className="flex items-center gap-2 text-[11px] text-slate-300 font-medium mb-0.5">
-              <span className="font-mono-num text-sky-300 font-semibold">
-                Bölüm {hud.levelIndex}/{hud.totalLevels}
-              </span>
+              {hud.endlessMode ? (
+                <span className="font-mono-num text-rose-300 font-bold flex items-center gap-1">
+                  <InfinityIcon className="w-3.5 h-3.5" />
+                  SONSUZ DALGA {hud.endlessWave}
+                </span>
+              ) : (
+                <span className="font-mono-num text-sky-300 font-semibold">
+                  Bölüm {hud.levelIndex}/{hud.totalLevels}
+                </span>
+              )}
               <span aria-hidden="true" className="text-slate-500">·</span>
               <span className="truncate">{hud.levelName}</span>
             </div>
             <div className="flex items-center gap-2 text-xs text-sky-300 font-medium">
               <span className="font-display font-semibold tracking-wide">
-                {hud.bossActive ? 'Final · Boss Savaşı' : `Kısım ${hud.waveNumber}/${hud.totalWaves}`}
+                {hud.endlessMode
+                  ? `Skor: ${hud.endlessScore.toLocaleString('tr-TR')}`
+                  : hud.bossActive
+                    ? 'Final · Boss Savaşı'
+                    : `Kısım ${hud.waveNumber}/${hud.totalWaves}`}
               </span>
               <span aria-hidden="true" className="text-slate-500">·</span>
               <span className="text-slate-300 font-mono-num">
@@ -166,9 +204,30 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {hud.objectiveDetail}
             </p>
 
+            {/* Operative Role & Active Weekly Mutator Tag */}
+            <div className="flex items-center justify-between gap-2 text-[10px] font-mono-num text-slate-300 mt-1.5 pt-1 border-t border-slate-700/60">
+              <span className="flex items-center gap-1.5 font-semibold">
+                <span
+                  className="w-2 h-2 rounded-xs shrink-0"
+                  style={{ backgroundColor: roleDef.accentColor }}
+                />
+                <span style={{ color: roleDef.accentColor }}>{roleDef.name}</span>
+              </span>
+              {hud.activeMutator !== 'none' && (
+                <span className="truncate font-semibold" style={{ color: mutatorDef.accentColor }}>
+                  {mutatorDef.title}
+                </span>
+              )}
+              {hud.turretCount > 0 && (
+                <span className="text-emerald-300 font-semibold">
+                  Taret {hud.turretCount}/{hud.maxTurrets}
+                </span>
+              )}
+            </div>
+
             {/* Active Difficulty / Squad Banner */}
             {(hud.multiplayerActive || hud.squadCount > 1) && (
-              <div className="flex items-center justify-between gap-2 text-[11px] font-mono-num text-amber-300 mt-1.5 pt-1 border-t border-slate-700/60">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-mono-num text-amber-300 mt-1 pt-1 border-t border-slate-700/60">
                 <span className="flex items-center gap-1 font-semibold">
                   <Flame className="w-3.5 h-3.5 shrink-0" />
                   {hud.difficultyLabel}
@@ -179,15 +238,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
             )}
 
+            {hud.weatherEvent !== 'clear' && (
+              <div
+                className="flex items-center justify-between gap-2 text-[11px] font-semibold mt-1 pt-1 border-t border-slate-700/60"
+                style={{ color: weatherMeta.accentColor }}
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <CloudLightning className="w-3.5 h-3.5 shrink-0" />
+                  {weatherMeta.label}
+                </span>
+                <span className="font-mono-num shrink-0">{Math.ceil(hud.weatherTimer)}sn</span>
+              </div>
+            )}
+
             {hud.activeStationsCount > 0 && (
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300 mt-1.5 pt-1 border-t border-slate-700/60">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300 mt-1 pt-1 border-t border-slate-700/60">
                 <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                 <span>Can &amp; Güç Noktası Aktif ({hud.activeStationsCount})</span>
               </div>
             )}
 
             {claimableBountiesCount > 0 && (
-              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-300 mt-1.5 pt-1 border-t border-slate-700/60">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-300 mt-1 pt-1 border-t border-slate-700/60">
                 <span>Günlük Görev Ödülü Hazır</span>
                 <span className="font-mono-num bg-emerald-400 text-slate-950 font-bold px-1.5 py-0.2 rounded">
                   +{claimableBountiesCount}
@@ -220,12 +292,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         </span>
                       </span>
                       <span className="font-mono-num text-[10px] text-slate-300 shrink-0">
-                        {m.alive ? `${Math.round(m.hp)} HP` : 'Düştü'}
+                        {m.downed ? (
+                          <span className="text-rose-300 font-bold">YARALI [H]</span>
+                        ) : m.alive ? (
+                          `${Math.round(m.hp)} HP`
+                        ) : (
+                          'Düştü'
+                        )}
                       </span>
                     </div>
                     <div className="w-full h-1 bg-slate-800 rounded-xs overflow-hidden">
                       <div
-                        style={{ width: `${hpPct}%`, backgroundColor: m.alive ? color : '#64748b' }}
+                        style={{
+                          width: `${hpPct}%`,
+                          backgroundColor: m.downed ? '#f43f5e' : m.alive ? color : '#64748b',
+                        }}
                         className="h-full transition-[width] duration-100"
                       />
                     </div>
@@ -234,18 +315,56 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               })}
             </div>
           )}
+
+          {/* Live Squad Quick Comms Feed */}
+          {hud.commsLog.length > 0 && (
+            <div className="space-y-1 max-w-xs">
+              {hud.commsLog.slice(-3).map((entry) => (
+                <div
+                  key={entry.id}
+                  className="bg-[#0b1322]/85 border border-slate-600/35 rounded px-2.5 py-1 text-[11px] text-slate-100 flex items-center gap-1.5"
+                >
+                  <span
+                    className="w-1.5 h-3 rounded-xs shrink-0"
+                    style={{ backgroundColor: entry.cssColor }}
+                  />
+                  <span className="font-bold text-sky-300 shrink-0">{entry.sender}:</span>
+                  <span className="truncate">{entry.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Top-Right Controls + Tactical Minimap */}
         <div className="flex flex-col items-end gap-2 shrink-0">
           <div className="pointer-events-auto flex items-center gap-1.5">
+            {hud.showFps && (
+              <div className="h-9 px-2.5 rounded-lg bg-[#0e1624]/90 border border-emerald-400/35 text-emerald-300 font-mono-num text-xs font-bold flex items-center">
+                {hud.fps} FPS
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={onToggleSupply}
+              aria-label="Saha ikmal terminalini aç"
+              className="h-9 px-3 rounded-lg bg-[#161a24]/92 border border-amber-400/55 text-amber-200 hover:bg-[#242836] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <ShoppingBag className="w-4 h-4 text-amber-300" />
+              <span className="hidden sm:inline">İkmal</span>
+              <span className="font-mono-num text-amber-300 font-bold flex items-center gap-0.5">
+                <Coins className="w-3 h-3" />
+                {hud.matchCredits}
+              </span>
+              <span className="font-mono-num text-[10px] text-slate-300 hidden lg:inline">[B]</span>
+            </button>
             <button
               type="button"
               onClick={onToggleInventory}
               aria-label="Taktik envanteri aç"
-              className="h-9 px-3 rounded-lg bg-[#0e1624]/90 border border-amber-400/40 text-amber-200 hover:bg-[#1a263b] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="h-9 px-3 rounded-lg bg-[#0e1624]/90 border border-sky-400/40 text-sky-200 hover:bg-[#1a263b] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Backpack className="w-4 h-4 text-amber-300" />
+              <Backpack className="w-4 h-4 text-sky-300" />
               <span className="hidden sm:inline">Çanta</span>
               <span className="font-mono-num text-[10px] text-slate-300 hidden md:inline">[Tab]</span>
             </button>
@@ -311,9 +430,67 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* Center Reticle + Hitmarker + Cast Bar + Prompts */}
+      {/* Projected 3D Floating Damage Numbers */}
+      {hud.floatingDamages.length > 0 && (
+        <div className="pointer-events-none fixed inset-0 overflow-hidden">
+          {hud.floatingDamages.map((fd) => (
+            <div
+              key={fd.id}
+              style={{
+                left: `${fd.x}%`,
+                top: `${fd.y}%`,
+                opacity: Math.max(0, Math.min(1, fd.alpha)),
+              }}
+              className={`absolute -translate-x-1/2 -translate-y-1/2 font-mono-num font-extrabold leading-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] ${
+                fd.crit ? 'text-amber-300 text-base sm:text-lg' : 'text-white text-xs sm:text-sm'
+              }`}
+            >
+              {fd.crit ? `${fd.amount}!` : fd.amount}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Projected 3D Tactical Ping Markers */}
+      {hud.activePings.length > 0 && (
+        <div className="pointer-events-none fixed inset-0 overflow-hidden">
+          {hud.activePings
+            .filter((p) => p.inFront)
+            .map((p) => (
+              <div
+                key={p.id}
+                style={{
+                  left: `${p.screenX}%`,
+                  top: `${p.screenY}%`,
+                  borderColor: p.cssColor,
+                }}
+                className="absolute -translate-x-1/2 -translate-y-full bg-[#0a1220]/90 border rounded px-2 py-0.5 text-[10px] font-semibold text-white whitespace-nowrap flex items-center gap-1"
+              >
+                <MapPin className="w-3 h-3 shrink-0" style={{ color: p.cssColor }} />
+                <span>{p.label}</span>
+                <span className="text-slate-400">· {p.senderName}</span>
+              </div>
+            ))}
+        </div>
+      )}
+
+      {/* Center Reticle + Directional Damage Ring + Hitmarker + Cast Bar + Prompts */}
       <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
         <div className="relative flex items-center justify-center">
+          {/* Directional Incoming Damage Indicators */}
+          {hud.damageIndicators.map((ind) => (
+            <div
+              key={ind.id}
+              style={{
+                transform: `rotate(${Math.round((ind.angleRad * 180) / Math.PI)}deg)`,
+                opacity: Math.max(0, Math.min(0.95, ind.intensity)),
+              }}
+              className="absolute w-32 h-32 pointer-events-none flex items-start justify-center"
+            >
+              <div className="w-10 h-2.5 rounded-xs bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.85)]" />
+            </div>
+          ))}
+
           {hud.canFire ? (
             <div className="relative w-7 h-7 flex items-center justify-center">
               <span className="absolute w-2 h-0.5 bg-white/90 -left-0.5" />
@@ -343,6 +520,56 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         {hud.statusBanner && (
           <div className="fixed top-20 left-1/2 -translate-x-1/2 bg-[#0e1624]/90 border border-sky-400/30 rounded-lg px-4 py-2 text-xs sm:text-sm font-medium text-slate-100 text-center max-w-lg">
             {hud.statusBanner}
+          </div>
+        )}
+
+        {/* Downed Bleedout Bar (Co-op) */}
+        {hud.downedState.active && (
+          <div className="fixed bottom-56 left-1/2 -translate-x-1/2 w-72 bg-[#230e17]/95 border border-rose-400/75 rounded-lg px-4 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-display font-bold text-rose-200 flex items-center gap-1.5">
+                <HeartPulse className="w-4 h-4 text-rose-400" />
+                {hud.downedState.reviverName
+                  ? `${hud.downedState.reviverName} Kaldırıyor!`
+                  : 'Yaralandın · Takım Yardımı Bekleniyor'}
+              </span>
+              <span className="font-mono-num text-rose-200 font-bold">
+                {Math.ceil(hud.downedState.timer)}sn
+              </span>
+            </div>
+            <div className="w-full h-2 bg-slate-900 rounded-xs overflow-hidden">
+              <div
+                style={{
+                  width: `${Math.round(
+                    (hud.downedState.timer / Math.max(1, hud.downedState.maxTimer)) * 100,
+                  )}%`,
+                }}
+                className="h-full bg-rose-500 transition-[width] duration-100"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Nearby Downed Squadmate Revive Prompt */}
+        {hud.nearbyDownedMate && (
+          <div className="fixed bottom-48 left-1/2 -translate-x-1/2 w-64 bg-[#0b1f1a]/95 border border-emerald-400/70 rounded-lg px-3.5 py-2 space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-emerald-200 flex items-center gap-1.5">
+                <span className="font-mono-num bg-emerald-400 text-slate-950 font-bold px-1.5 py-0.5 rounded text-[11px]">
+                  H
+                </span>
+                Basılı Tut: {hud.nearbyDownedMate.displayName}
+              </span>
+              <span className="font-mono-num text-emerald-300 font-bold">
+                %{Math.round(hud.nearbyDownedMate.progress * 100)}
+              </span>
+            </div>
+            <div className="w-full h-1.5 bg-slate-800 rounded-xs overflow-hidden">
+              <div
+                style={{ width: `${Math.round(hud.nearbyDownedMate.progress * 100)}%` }}
+                className="h-full bg-emerald-400 transition-[width] duration-75"
+              />
+            </div>
           </div>
         )}
 
@@ -460,6 +687,63 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </span>
             </div>
           </div>
+
+          {/* Tactical Slide, Melee Slash & Ping Strip */}
+          {!hud.isTouchDevice && (
+            <div className="pointer-events-auto grid grid-cols-3 gap-1 pt-1.5 border-t border-slate-700/60">
+              <button
+                type="button"
+                onClick={onTriggerSlide}
+                className={`px-1.5 py-1 rounded border text-[10px] font-mono-num flex items-center justify-center gap-1 cursor-pointer ${
+                  hud.slideCooldownRatio <= 0.01
+                    ? 'bg-[#122036] border-sky-400/45 text-sky-200 hover:border-sky-300'
+                    : 'bg-[#0b111d] border-slate-800 text-slate-500'
+                }`}
+                title="Taktik Kayma (Ctrl / Z)"
+              >
+                <Wind className="w-3 h-3 shrink-0" />
+                <span>Ctrl</span>
+              </button>
+              <button
+                type="button"
+                onClick={onTriggerMelee}
+                className={`px-1.5 py-1 rounded border text-[10px] font-mono-num flex items-center justify-center gap-1 cursor-pointer ${
+                  hud.meleeCooldownRatio <= 0.01
+                    ? 'bg-[#1f1629] border-purple-400/50 text-purple-200 hover:border-purple-300'
+                    : 'bg-[#0b111d] border-slate-800 text-slate-500'
+                }`}
+                title="Enerji Bıçağı (G) · Kalkan Kırar"
+              >
+                <Swords className="w-3 h-3 shrink-0" />
+                <span>G</span>
+              </button>
+              <button
+                type="button"
+                onClick={onTriggerPing}
+                className="px-1.5 py-1 rounded border bg-[#1b1912] border-amber-400/45 text-amber-200 hover:border-amber-300 text-[10px] font-mono-num flex items-center justify-center gap-1 cursor-pointer"
+                title="Hedef İşaretle (T)"
+              >
+                <MapPin className="w-3 h-3 shrink-0" />
+                <span>T</span>
+              </button>
+            </div>
+          )}
+
+          {/* Quick Tactical Squad Comms */}
+          {!hud.isTouchDevice && (
+            <div className="pointer-events-auto flex flex-wrap gap-1 pt-1 border-t border-slate-800">
+              {QUICK_COMMS.slice(0, 4).map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => onQuickComm(c.id)}
+                  className="px-1.5 py-0.5 rounded bg-[#0c1424] hover:bg-slate-800 border border-slate-700/80 text-[10px] text-slate-300 hover:text-white transition-colors cursor-pointer"
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Bottom-Center: Active Skill Abilities (X/C/V) + PUBG-Style Vitals Cluster */}

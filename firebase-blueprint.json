@@ -217,6 +217,58 @@
         "joinedAt",
         "updatedAt"
       ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public Endless Survival mode high-score entry owned by an authenticated player.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "roleId": {
+          "type": "string",
+          "enum": ["assault", "medic", "engineer", "recon"]
+        },
+        "score": {
+          "type": "integer"
+        },
+        "wave": {
+          "type": "integer"
+        },
+        "kills": {
+          "type": "integer"
+        },
+        "level": {
+          "type": "integer"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "roleId",
+        "score",
+        "wave",
+        "kills",
+        "level",
+        "isPublic",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -231,6 +283,10 @@
     "/rooms/{roomId}/members/{memberUid}": {
       "schema": { "$ref": "#/entities/RoomMember" },
       "description": "Squadmate roster entries gated by parent room membership."
+    },
+    "/leaderboard/{uid}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Endless Survival high scores readable by signed-in players and strictly owner-written."
     }
   }
 }
