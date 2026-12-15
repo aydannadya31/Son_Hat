@@ -52,17 +52,21 @@ import { buildLevelEnvironment } from './models/biomes';
 import {
   type BossRig,
   type EnemyVisual,
+  type EnergyNovaVisual,
   type FieldStationVisual,
   type GroundLootVisual,
   type PlayerRig,
   type RelayVisual,
+  type TacticalDroneVisual,
   createBossGuardianRig,
+  createEnergyNovaVisual,
   createFieldStationVisual,
   createGroundLootVisual,
   createPickupVisual,
   createPlayerRig,
   createRelayVisual,
   createScoutSphereVisual,
+  createTacticalDroneVisual,
   createWalkerEnemyVisual,
 } from './models/characters';
 import type { EnvironmentBuild } from './models/environment';
@@ -79,6 +83,11 @@ import {
   computeDifficultyScaling,
   computeUpgradeBonuses,
 } from './progression';
+import {
+  type ComputedSkillEffects,
+  type SkillId,
+  computeSkillEffects,
+} from './skills';
 import { createContactShadowTexture } from './textures';
 import type {
   AABB,
@@ -234,6 +243,8 @@ export class Sector07Engine {
   private playerRig!: PlayerRig;
   private relayVisual!: RelayVisual;
   private bossRig!: BossRig;
+  private tacticalDroneVisual!: TacticalDroneVisual;
+  private energyNovaVisual!: EnergyNovaVisual;
   private shadowTex!: THREE.Texture;
   private maxAniso = 4;
 
@@ -274,6 +285,23 @@ export class Sector07Engine {
   };
   private upgradeBonuses: UpgradeBonuses = computeUpgradeBonuses(DEFAULT_UPGRADES);
   private difficultyScaling: DifficultyScaling = computeDifficultyScaling(1);
+
+  // Skill Tree Active & Passive Abilities (Energy Nova [X], Tactical Drone [C], Overdrive [V])
+  private unlockedSkills: SkillId[] = [];
+  private skillEffects: ComputedSkillEffects = computeSkillEffects([]);
+  private novaCooldown = 0;
+  private novaAnimTimer = 0;
+  private readonly novaAnimDuration = 0.7;
+  private droneCooldown = 0;
+  private droneActiveTimer = 0;
+  private droneFireTimer = 0;
+  private droneFiringFlash = 0;
+  private droneAngle = 0;
+  private droneX = 0;
+  private droneY = 2.55;
+  private droneZ = 0;
+  private overdriveCooldown = 0;
+  private overdriveActiveTimer = 0;
 
   // PUBG Tactical Inventory, Armor, Weapons & Energy System
   private inventoryOpen = false;
@@ -546,6 +574,12 @@ export class Sector07Engine {
     this.scene.add(this.bossRig.hazardGroup);
     this.scene.add(this.bossRig.shockwaveRing);
 
+    // Build Skill Tree 3D Tactical Drone & Expanding Energy Nova Shockwave
+    this.tacticalDroneVisual = createTacticalDroneVisual(this.track);
+    this.scene.add(this.tacticalDroneVisual.root);
+    this.energyNovaVisual = createEnergyNovaVisual(this.track);
+    this.scene.add(this.energyNovaVisual.group);
+
     // Build initial Level 1 environment & apply lighting/sky/boss theme
     this.applyLevelEnvironment(this.currentLevel);
 
@@ -738,6 +772,12 @@ export class Sector07Engine {
       this.toggleShield();
     } else if (e.code === 'KeyR') {
       this.triggerReload();
+    } else if (e.code === 'KeyX') {
+      this.triggerEnergyNova();
+    } else if (e.code === 'KeyC') {
+      this.triggerTacticalDrone();
+    } else if (e.code === 'KeyV') {
+      this.triggerOverdrive();
     } else if (e.code === 'Digit1') {
       this.switchWeaponSlot(0);
     } else if (e.code === 'Digit2') {
@@ -835,7 +875,8 @@ export class Sector07Engine {
       MISSION_CONFIG.player.maxShield +
       this.perks.bonusMaxShield +
       this.upgradeBonuses.bonusMaxShield +
-      this.shieldCore.bonusMaxShield
+      this.shieldCore.bonusMaxShield +
+      this.skillEffects.passiveBonusMaxShield
     );
   }
 
@@ -879,6 +920,177 @@ export class Sector07Engine {
     const prevMaxShield = this.getPlayerMaxShield();
     this.upgradeBonuses = { ...bonuses };
     this.reconcileMaxVitals(prevMaxHp, prevMaxShield);
+    this.emitHud();
+  }
+
+  public setUnlockedSkills(skills: SkillId[]): void {
+    const prevMaxHp = this.getPlayerMaxHp();
+    const prevMaxShield = this.getPlayerMaxShield();
+    this.unlockedSkills = [...skills];
+    this.skillEffects = computeSkillEffects(this.unlockedSkills);
+    this.reconcileMaxVitals(prevMaxHp, prevMaxShield);
+    this.emitHud();
+  }
+
+  public triggerEnergyNova(): void {
+    if (!this.isPlayingPhase() || this.paused || this.inventoryOpen) return;
+    if (!this.skillEffects.hasEnergyNova) return;
+    if (this.novaCooldown > 0) return;
+
+    const fx = this.skillEffects;
+    this.novaCooldown = fx.novaCooldown;
+    this.novaAnimTimer = this.novaAnimDuration;
+    this.energyNovaVisual.group.position.set(this.playerX, 0.02, this.playerZ);
+    this.energyNovaVisual.updateProgress(0.02, fx.novaRadius);
+
+    this.sound.unlock();
+    this.sound.playEnergyNova();
+    this.cameraRecoil = Math.max(this.cameraRecoil, 0.24);
+    this.spawnImpactSparks(this.playerX, 0.95, this.playerZ, 'gold', 14);
+    this.spawnImpactSparks(this.playerX, 1.15, this.playerZ, 'shield', 10);
+
+    // Optional Tier 3 EMP Shield Restore
+    if (fx.novaShieldRestore > 0) {
+      this.playerShield = Math.min(
+        this.getPlayerMaxShield(),
+        this.playerShield + fx.novaShieldRestore,
+      );
+      if (this.shieldBroken && this.playerShield >= MISSION_CONFIG.player.shieldMinActivate) {
+        this.shieldBroken = false;
+      }
+    }
+
+    const damageMult = this.perks.damageMult * this.upgradeBonuses.damageMult;
+    const finalDamage = Math.round(fx.novaDamage * damageMult);
+    const radiusSq = fx.novaRadius * fx.novaRadius;
+    let hitCount = 0;
+    const arena = this.currentLevel.arena;
+
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      const dx = e.x - this.playerX;
+      const dz = e.z - this.playerZ;
+      const distSq = dx * dx + dz * dz;
+      if (distSq <= radiusSq) {
+        hitCount += 1;
+        const dist = Math.sqrt(distSq) || 0.01;
+        // Apply knockback safely inside arena & outside solid cover
+        const pushDist = Math.max(1.4, (1 - dist / fx.novaRadius) * 4.4);
+        const nx = THREE.MathUtils.clamp(e.x + (dx / dist) * pushDist, arena.minX + 1.2, arena.maxX - 1.2);
+        const nz = THREE.MathUtils.clamp(e.z + (dz / dist) * pushDist, arena.minZ + 1.2, arena.maxZ - 1.2);
+        let blocked = false;
+        for (const c of this.currentLevel.colliders) {
+          if (this.circleIntersectsAABB(nx, nz, e.radius + 0.15, c)) {
+            blocked = true;
+            break;
+          }
+        }
+        if (!blocked) {
+          e.x = nx;
+          e.z = nz;
+          e.visual.root.position.set(e.x, 0, e.z);
+        }
+        // Apply EMP weapon lock if Tier 3 unlocked
+        if (fx.novaEmpDuration > 0) {
+          e.fireTimer = Math.max(e.fireTimer, fx.novaEmpDuration);
+          e.telegraphTimer = 0;
+        }
+        const hitY = e.type === 'scout' ? e.visual.bodyGroup.position.y : 1.05;
+        this.spawnImpactSparks(e.x, hitY, e.z, 'gold', 6);
+        this.damageEnemy(i, finalDamage);
+      }
+    }
+
+    // Check Boss within shockwave radius
+    if (this.phase === 'BOSS' && this.bossState !== 'DEFEATED') {
+      const bdx = this.bossX - this.playerX;
+      const bdz = this.bossZ - this.playerZ;
+      const bossRange = fx.novaRadius + 2.5;
+      if (bdx * bdx + bdz * bdz <= bossRange * bossRange) {
+        hitCount += 1;
+        const isCoreOpen = this.bossState === 'VULNERABLE';
+        const bossMult = isCoreOpen ? 1.35 : fx.novaBossPierce ? 0.85 : 0.4;
+        const bossDmg = Math.max(12, Math.round(finalDamage * bossMult));
+        this.bossHp = Math.max(0, this.bossHp - bossDmg);
+        this.bossFlinch = 0.9;
+        this.hitMarkerTimer = 0.2;
+        this.hitMarkerCrit = isCoreOpen || fx.novaBossPierce;
+        this.spawnImpactSparks(this.bossX, 3.6, this.bossZ, 'gold', 12);
+        if (this.multiplayerActive && this.multiplayerClient?.isConnected()) {
+          this.multiplayerClient.sendAssistDamage({
+            damage: bossDmg,
+            target: 'boss',
+            tx: this.bossX,
+            tz: this.bossZ,
+          });
+        }
+        if (this.bossHp <= 0) {
+          this.onBossDefeated();
+        }
+      }
+    }
+
+    this.setBanner(
+      hitCount > 0
+        ? `Enerji Patlaması! ${hitCount} hedef plazma şokuyla sarsıldı${fx.novaEmpDuration > 0 ? ' (EMP kilitli)' : ''}.`
+        : 'Enerji Patlaması tetiklendi!',
+      2.4,
+    );
+    this.emitHud();
+  }
+
+  public triggerTacticalDrone(): void {
+    if (!this.isPlayingPhase() || this.paused || this.inventoryOpen) return;
+    if (!this.skillEffects.hasTacticalDrone) return;
+    if (this.droneCooldown > 0 || this.droneActiveTimer > 0) return;
+
+    const fx = this.skillEffects;
+    this.droneActiveTimer = fx.droneDuration;
+    this.droneCooldown = fx.droneCooldown;
+    this.droneFireTimer = 0.25;
+    this.droneFiringFlash = 0;
+    this.droneAngle = this.playerYaw + 0.85;
+    this.droneX = this.playerX + Math.cos(this.droneAngle) * 1.9;
+    this.droneY = 2.55;
+    this.droneZ = this.playerZ + Math.sin(this.droneAngle) * 1.9;
+    this.tacticalDroneVisual.root.position.set(this.droneX, this.droneY, this.droneZ);
+    this.tacticalDroneVisual.root.visible = true;
+
+    this.sound.unlock();
+    this.sound.playDroneDeploy();
+    this.spawnImpactSparks(this.droneX, this.droneY, this.droneZ, 'blue', 10);
+    this.setBanner(
+      fx.droneHealPerSec > 0
+        ? 'Taktiksel İHA konuşlandırıldı — otomatik ateş ve nano-onarım aktif!'
+        : 'Taktiksel İHA konuşlandırıldı — otomatik hava desteği aktif!',
+      2.6,
+    );
+    this.emitHud();
+  }
+
+  public triggerOverdrive(): void {
+    if (!this.isPlayingPhase() || this.paused || this.inventoryOpen) return;
+    if (!this.skillEffects.hasOverdrive) return;
+    if (this.overdriveCooldown > 0 || this.overdriveActiveTimer > 0) return;
+
+    const fx = this.skillEffects;
+    this.overdriveActiveTimer = fx.overdriveDuration;
+    this.overdriveCooldown = fx.overdriveCooldown;
+    this.playerShield = Math.min(
+      this.getPlayerMaxShield(),
+      this.playerShield + fx.overdriveInstantShield,
+    );
+    if (this.shieldBroken && this.playerShield >= MISSION_CONFIG.player.shieldMinActivate) {
+      this.shieldBroken = false;
+    }
+
+    this.sound.unlock();
+    this.sound.playOverdriveActivate();
+    this.spawnImpactSparks(this.playerX, 1.35, this.playerZ, 'gold', 12);
+    this.setBanner(
+      `Aşırı Yük Protokolü aktif (${fx.overdriveDuration} sn) — +%40 atış hızı ve +${fx.overdriveInstantShield} Kalkan!`,
+      2.8,
+    );
     this.emitHud();
   }
 
@@ -1463,8 +1675,9 @@ export class Sector07Engine {
       return;
     }
     this.activeUse = null;
-    this.reloadDuration = def.reloadTime;
-    this.reloadTimer = def.reloadTime;
+    const reloadSecs = def.reloadTime * this.skillEffects.passiveReloadMult;
+    this.reloadDuration = reloadSecs;
+    this.reloadTimer = reloadSecs;
     this.sound.playReload();
     this.emitHud();
   }
@@ -2230,6 +2443,22 @@ export class Sector07Engine {
     this.damageFlash = 0;
     this.cameraRecoil = 0;
 
+    // Reset Skill Tree active ability timers & visuals
+    this.novaCooldown = 0;
+    this.novaAnimTimer = 0;
+    this.droneCooldown = 0;
+    this.droneActiveTimer = 0;
+    this.droneFireTimer = 0;
+    this.droneFiringFlash = 0;
+    this.overdriveCooldown = 0;
+    this.overdriveActiveTimer = 0;
+    if (this.tacticalDroneVisual) {
+      this.tacticalDroneVisual.root.visible = false;
+    }
+    if (this.energyNovaVisual) {
+      this.energyNovaVisual.group.visible = false;
+    }
+
     // Camera reset behind & slightly right looking straight down the arena
     this.camYaw = 0;
     this.camPitch = MISSION_CONFIG.camera.defaultPitch;
@@ -2596,6 +2825,7 @@ export class Sector07Engine {
       mods.moveSpeedMult *
       this.upgradeBonuses.moveSpeedMult *
       energySpeedMult *
+      (this.overdriveActiveTimer > 0 ? this.skillEffects.overdriveSpeedMult : 1.0) *
       (this.activeUse ? 0.55 : 1.0);
     let moveSpeedRatio = 0;
     let strafeRatio = 0;
@@ -2711,6 +2941,7 @@ export class Sector07Engine {
     this.updateFieldStations(dt);
     this.updateParticles(dt);
     this.updateRemoteSquadmates(dt);
+    this.updateSkillAbilities(dt);
 
     // 6. Check Mission Phase Transitions
     this.evaluateMissionTransitions();
@@ -3038,7 +3269,9 @@ export class Sector07Engine {
     const effect = getBulletEffect(this.loadout.effectId);
     const powerRateScale = Math.pow(0.9, this.powerLevel - 1);
     const powerDamageScale = 1 + (this.powerLevel - 1) * 0.22;
-    this.fireCooldown = def.fireCooldown * powerRateScale;
+    const overdriveRateScale =
+      this.overdriveActiveTimer > 0 ? 1 / this.skillEffects.overdriveFireRateMult : 1.0;
+    this.fireCooldown = def.fireCooldown * powerRateScale * overdriveRateScale;
     this.fireRecoil = 1.0;
     this.cameraRecoil = def.recoil;
     this.sound.playPlayerShot(effect.soundPitchMult * def.soundPitch, effect.id);
@@ -3174,7 +3407,13 @@ export class Sector07Engine {
     _rayDir.copy(_vecB).sub(_vecA).normalize();
     const dmgPerPellet = Math.max(
       2,
-      Math.round(def.damage * powerDamageScale * this.perks.damageMult * this.upgradeBonuses.damageMult),
+      Math.round(
+        def.damage *
+          powerDamageScale *
+          this.perks.damageMult *
+          this.upgradeBonuses.damageMult *
+          this.skillEffects.passiveDamageMult,
+      ),
     );
 
     for (let pIdx = 0; pIdx < def.pellets; pIdx++) {
@@ -3685,10 +3924,169 @@ export class Sector07Engine {
       e.visual.dispose?.();
       this.enemies.splice(idx, 1);
       this.enemiesDefeated += 1;
+      // Overdrive Kinetic Siphon: restore HP & Shield on kill while Overdrive is active
+      if (this.overdriveActiveTimer > 0) {
+        if (this.skillEffects.overdriveKillHeal > 0) {
+          this.playerHp = Math.min(
+            this.getPlayerMaxHp(),
+            this.playerHp + this.skillEffects.overdriveKillHeal,
+          );
+        }
+        if (this.skillEffects.overdriveKillShield > 0) {
+          this.playerShield = Math.min(
+            this.getPlayerMaxShield(),
+            this.playerShield + this.skillEffects.overdriveKillShield,
+          );
+        }
+      }
       this.callbacks.onGameEvent?.({
         type: 'kill',
         difficultyMult: this.difficultyScaling.difficultyMult,
       });
+    }
+  }
+
+  private updateSkillAbilities(dt: number): void {
+    const fx = this.skillEffects;
+    if (this.novaCooldown > 0) this.novaCooldown = Math.max(0, this.novaCooldown - dt);
+    if (this.droneCooldown > 0) this.droneCooldown = Math.max(0, this.droneCooldown - dt);
+    if (this.overdriveCooldown > 0) this.overdriveCooldown = Math.max(0, this.overdriveCooldown - dt);
+    if (this.overdriveActiveTimer > 0) {
+      this.overdriveActiveTimer = Math.max(0, this.overdriveActiveTimer - dt);
+    }
+    if (this.droneFiringFlash > 0) {
+      this.droneFiringFlash = Math.max(0, this.droneFiringFlash - dt * 4.5);
+    }
+
+    // 1. Expanding Energy Nova 3D visual
+    if (this.novaAnimTimer > 0) {
+      this.novaAnimTimer = Math.max(0, this.novaAnimTimer - dt);
+      const progress = 1 - this.novaAnimTimer / this.novaAnimDuration;
+      this.energyNovaVisual.updateProgress(progress, fx.novaRadius);
+    } else if (this.energyNovaVisual?.group.visible) {
+      this.energyNovaVisual.group.visible = false;
+    }
+
+    // 2. Autonomous 3D Tactical Drone orbit, targeting, plasma bursts & nano-repair
+    if (this.droneActiveTimer > 0) {
+      this.droneActiveTimer = Math.max(0, this.droneActiveTimer - dt);
+      if (this.droneActiveTimer <= 0) {
+        this.tacticalDroneVisual.root.visible = false;
+        this.spawnImpactSparks(this.droneX, this.droneY, this.droneZ, 'blue', 8);
+      } else {
+        this.droneAngle += dt * 1.45;
+        const targetX = this.playerX + Math.cos(this.droneAngle) * 2.15;
+        const targetZ = this.playerZ + Math.sin(this.droneAngle) * 2.15;
+        const targetY = 2.55;
+        this.droneX = THREE.MathUtils.damp(this.droneX, targetX, 6.2, dt);
+        this.droneY = THREE.MathUtils.damp(this.droneY, targetY, 6.2, dt);
+        this.droneZ = THREE.MathUtils.damp(this.droneZ, targetZ, 6.2, dt);
+        this.tacticalDroneVisual.root.position.set(this.droneX, this.droneY, this.droneZ);
+
+        // Tier 3 Nano-Repair Link: passive HP, Shield & nearby Relay repair while drone is airborne
+        if (fx.droneHealPerSec > 0) {
+          this.playerHp = Math.min(this.getPlayerMaxHp(), this.playerHp + fx.droneHealPerSec * dt);
+        }
+        if (fx.droneShieldPerSec > 0) {
+          this.playerShield = Math.min(
+            this.getPlayerMaxShield(),
+            this.playerShield + fx.droneShieldPerSec * dt,
+          );
+          if (this.shieldBroken && this.playerShield >= MISSION_CONFIG.player.shieldMinActivate) {
+            this.shieldBroken = false;
+          }
+        }
+        if (fx.droneRelayRepairPerSec > 0 && this.relayHp < MISSION_CONFIG.relay.maxHp) {
+          const distToRelay = Math.hypot(this.playerX - this.relayX, this.playerZ - this.relayZ);
+          if (this.relayState === 'CARRIED' || distToRelay <= 13.5) {
+            this.relayHp = Math.min(
+              MISSION_CONFIG.relay.maxHp,
+              this.relayHp + fx.droneRelayRepairPerSec * dt,
+            );
+          }
+        }
+
+        // Acquire nearest hostile enemy or active Boss
+        let targetPosX = 0;
+        let targetPosY = 1.2;
+        let targetPosZ = 0;
+        let hasTarget = false;
+        let bestDistSq = 29 * 29;
+
+        for (const e of this.enemies) {
+          const dx = e.x - this.droneX;
+          const dz = e.z - this.droneZ;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < bestDistSq) {
+            const ey = e.type === 'scout' ? e.visual.bodyGroup.position.y : 1.1;
+            if (this.hasLineOfSight(this.droneX, this.droneY, this.droneZ, e.x, ey, e.z)) {
+              bestDistSq = dSq;
+              targetPosX = e.x;
+              targetPosY = ey;
+              targetPosZ = e.z;
+              hasTarget = true;
+            }
+          }
+        }
+
+        if (!hasTarget && this.phase === 'BOSS' && this.bossState !== 'DEFEATED') {
+          const bdx = this.bossX - this.droneX;
+          const bdz = this.bossZ - this.droneZ;
+          if (bdx * bdx + bdz * bdz <= 36 * 36) {
+            targetPosX = this.bossX;
+            targetPosY = 4.2;
+            targetPosZ = this.bossZ;
+            hasTarget = true;
+          }
+        }
+
+        const desiredYaw = hasTarget
+          ? Math.atan2(-(targetPosX - this.droneX), -(targetPosZ - this.droneZ))
+          : Math.atan2(-Math.sin(this.droneAngle), -Math.cos(this.droneAngle));
+        let yawDiff = desiredYaw - this.tacticalDroneVisual.root.rotation.y;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        this.tacticalDroneVisual.root.rotation.y += yawDiff * Math.min(1, dt * 10);
+
+        this.tacticalDroneVisual.updateAnim(
+          dt,
+          this.elapsedTotal,
+          this.droneFiringFlash,
+          fx.droneHealPerSec > 0,
+        );
+
+        this.droneFireTimer -= dt;
+        if (hasTarget && this.droneFireTimer <= 0) {
+          this.droneFireTimer = fx.droneFireInterval;
+          this.droneFiringFlash = 1.0;
+          const dirX = targetPosX - this.droneX;
+          const dirY = targetPosY - (this.droneY - 0.14);
+          const dirZ = targetPosZ - this.droneZ;
+          const len = Math.hypot(dirX, dirY, dirZ) || 1;
+          const speed = 46;
+          const droneDmg = Math.max(
+            6,
+            Math.round(
+              fx.droneDamage *
+                this.perks.damageMult *
+                this.upgradeBonuses.damageMult *
+                fx.passiveDamageMult,
+            ),
+          );
+          this.spawnProjectile(
+            true,
+            this.droneX,
+            this.droneY - 0.14,
+            this.droneZ,
+            (dirX / len) * speed,
+            (dirY / len) * speed,
+            (dirZ / len) * speed,
+            droneDmg,
+            0,
+          );
+          this.sound.playPlayerShot(1.42, 'cyan_pulse');
+        }
+      }
     }
   }
 
@@ -4668,6 +5066,38 @@ export class Sector07Engine {
       difficultyLabel: this.difficultyScaling.label,
       squadMembers,
       minimap,
+      abilities: {
+        nova: {
+          id: 'nova',
+          hotkey: 'X',
+          label: 'Enerji Patlaması',
+          unlocked: this.skillEffects.hasEnergyNova,
+          cooldownRemaining: Number(this.novaCooldown.toFixed(1)),
+          cooldownTotal: this.skillEffects.novaCooldown,
+          activeRemaining: Number(this.novaAnimTimer.toFixed(1)),
+          activeTotal: this.novaAnimDuration,
+        },
+        drone: {
+          id: 'drone',
+          hotkey: 'C',
+          label: 'Taktik İHA',
+          unlocked: this.skillEffects.hasTacticalDrone,
+          cooldownRemaining: Number(this.droneCooldown.toFixed(1)),
+          cooldownTotal: this.skillEffects.droneCooldown,
+          activeRemaining: Number(this.droneActiveTimer.toFixed(1)),
+          activeTotal: this.skillEffects.droneDuration,
+        },
+        overdrive: {
+          id: 'overdrive',
+          hotkey: 'V',
+          label: 'Aşırı Yük',
+          unlocked: this.skillEffects.hasOverdrive,
+          cooldownRemaining: Number(this.overdriveCooldown.toFixed(1)),
+          cooldownTotal: this.skillEffects.overdriveCooldown,
+          activeRemaining: Number(this.overdriveActiveTimer.toFixed(1)),
+          activeTotal: this.skillEffects.overdriveDuration,
+        },
+      },
     };
   }
 

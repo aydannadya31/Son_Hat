@@ -2,7 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Backpack,
   Crosshair,
+  Flame,
+  Gauge,
   Package,
+  Radar,
   RefreshCw,
   RotateCcw,
   RotateCw,
@@ -24,6 +27,9 @@ interface TouchControlsProps {
   onPickupLoot: () => void;
   onReload: () => void;
   onSwitchWeapon: () => void;
+  onTriggerNova: () => void;
+  onTriggerDrone: () => void;
+  onTriggerOverdrive: () => void;
 }
 
 export const TouchControls: React.FC<TouchControlsProps> = ({
@@ -38,6 +44,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onPickupLoot,
   onReload,
   onSwitchWeapon,
+  onTriggerNova,
+  onTriggerDrone,
+  onTriggerOverdrive,
 }) => {
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
   const [fireHeld, setFireHeld] = useState(false);
@@ -228,6 +237,96 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               <Package className="w-4 h-4" />
               Al
             </button>
+          )}
+
+          {/* Unlocked Skill Tree Active Abilities Row (Touch) */}
+          {(hud.abilities.nova.unlocked ||
+            hud.abilities.drone.unlocked ||
+            hud.abilities.overdrive.unlocked) && (
+            <div className="flex items-center gap-2">
+              {hud.abilities.nova.unlocked && (
+                <button
+                  type="button"
+                  disabled={hud.abilities.nova.cooldownRemaining > 0}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onTriggerNova();
+                  }}
+                  className={`pointer-events-auto w-12 h-12 rounded-lg border text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none ${
+                    hud.abilities.nova.cooldownRemaining <= 0
+                      ? 'bg-[#1c130c]/92 border-orange-400/75 text-orange-200'
+                      : 'bg-[#0e1624]/70 border-slate-700 text-slate-500'
+                  }`}
+                >
+                  <Flame className="w-4 h-4" />
+                  <span className="font-mono-num">
+                    {hud.abilities.nova.cooldownRemaining > 0
+                      ? `${Math.ceil(hud.abilities.nova.cooldownRemaining)}s`
+                      : 'Patla'}
+                  </span>
+                </button>
+              )}
+
+              {hud.abilities.drone.unlocked && (
+                <button
+                  type="button"
+                  disabled={
+                    hud.abilities.drone.cooldownRemaining > 0 ||
+                    hud.abilities.drone.activeRemaining > 0
+                  }
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onTriggerDrone();
+                  }}
+                  className={`pointer-events-auto w-12 h-12 rounded-lg border text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none ${
+                    hud.abilities.drone.activeRemaining > 0
+                      ? 'bg-sky-400 border-white text-slate-950'
+                      : hud.abilities.drone.cooldownRemaining <= 0
+                        ? 'bg-[#0d1c2e]/92 border-sky-400/75 text-sky-200'
+                        : 'bg-[#0e1624]/70 border-slate-700 text-slate-500'
+                  }`}
+                >
+                  <Radar className="w-4 h-4" />
+                  <span className="font-mono-num">
+                    {hud.abilities.drone.activeRemaining > 0
+                      ? `${Math.ceil(hud.abilities.drone.activeRemaining)}s`
+                      : hud.abilities.drone.cooldownRemaining > 0
+                        ? `${Math.ceil(hud.abilities.drone.cooldownRemaining)}s`
+                        : 'İHA'}
+                  </span>
+                </button>
+              )}
+
+              {hud.abilities.overdrive.unlocked && (
+                <button
+                  type="button"
+                  disabled={
+                    hud.abilities.overdrive.cooldownRemaining > 0 ||
+                    hud.abilities.overdrive.activeRemaining > 0
+                  }
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onTriggerOverdrive();
+                  }}
+                  className={`pointer-events-auto w-12 h-12 rounded-lg border text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 touch-none ${
+                    hud.abilities.overdrive.activeRemaining > 0
+                      ? 'bg-emerald-400 border-white text-slate-950'
+                      : hud.abilities.overdrive.cooldownRemaining <= 0
+                        ? 'bg-[#0b1f1a]/92 border-emerald-400/75 text-emerald-200'
+                        : 'bg-[#0e1624]/70 border-slate-700 text-slate-500'
+                  }`}
+                >
+                  <Gauge className="w-4 h-4" />
+                  <span className="font-mono-num">
+                    {hud.abilities.overdrive.activeRemaining > 0
+                      ? `${Math.ceil(hud.abilities.overdrive.activeRemaining)}s`
+                      : hud.abilities.overdrive.cooldownRemaining > 0
+                        ? `${Math.ceil(hud.abilities.overdrive.cooldownRemaining)}s`
+                        : 'Yük'}
+                  </span>
+                </button>
+              )}
+            </div>
           )}
 
           {/* Compact Tactical Row: Bag + Reload + Weapon Swap */}

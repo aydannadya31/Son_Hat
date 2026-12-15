@@ -67,6 +67,17 @@ service cloud.firestore {
         (inv.bagItems.size() == 0 || inv.bagItems[0] is map);
     }
 
+    function isValidDailyBounties(b) {
+      return b is map &&
+        b.keys().hasAll(['dateKey', 'progress', 'claimedIds', 'bonusClaimed']) &&
+        b.keys().hasOnly(['dateKey', 'progress', 'claimedIds', 'bonusClaimed']) &&
+        b.dateKey is string && b.dateKey.size() == 10 && b.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        b.progress is map && b.progress.size() <= 5 &&
+        b.claimedIds is list && b.claimedIds.size() <= 5 &&
+        (b.claimedIds.size() == 0 || b.claimedIds[0] is string) &&
+        b.bonusClaimed is bool;
+    }
+
     function isValidPlayerProfile(data, uid) {
       return data.keys().hasAll([
           'uid',
@@ -99,6 +110,8 @@ service cloud.firestore {
           'completedLevels',
           'loadout',
           'savedInventory',
+          'dailyBounties',
+          'unlockedSkills',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -127,6 +140,8 @@ service cloud.firestore {
         data.loadout is map &&
         data.loadout.keys().hasOnly(['skinId', 'effectId', 'shieldStyleId']) &&
         isValidSavedInventory(data.savedInventory) &&
+        (!('dailyBounties' in data) || isValidDailyBounties(data.dailyBounties)) &&
+        (!('unlockedSkills' in data) || (data.unlockedSkills is list && data.unlockedSkills.size() <= 15 && (data.unlockedSkills.size() == 0 || data.unlockedSkills[0] is string))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -240,6 +255,8 @@ service cloud.firestore {
           'completedLevels',
           'loadout',
           'savedInventory',
+          'dailyBounties',
+          'unlockedSkills',
           'updatedAt'
         ]);
 

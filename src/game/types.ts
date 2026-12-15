@@ -34,6 +34,7 @@ export type BiomeType =
 
 import type { WeaponLoadout } from './customization';
 import type { InventorySnapshot } from './inventory';
+import type { ActiveAbilitiesHudSnapshot } from './skills';
 
 export interface HudSnapshot {
   levelId: string;
@@ -65,6 +66,7 @@ export interface HudSnapshot {
   shieldFlash: number;
   loadout: WeaponLoadout;
   inventory: InventorySnapshot;
+  abilities: ActiveAbilitiesHudSnapshot;
   relayHp: number;
   relayMaxHp: number;
   relayCharge: number; // 0..100

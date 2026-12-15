@@ -60,6 +60,14 @@
           "type": "object",
           "description": "Persisted PUBG-style equipped weapons, armor, backpack, shield core, and bag items."
         },
+        "dailyBounties": {
+          "type": "object",
+          "description": "Daily bounties progress and claimed reward IDs keyed by YYYY-MM-DD local date."
+        },
+        "unlockedSkills": {
+          "type": "array",
+          "description": "Unlocked Skill Tree node IDs (max 15)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

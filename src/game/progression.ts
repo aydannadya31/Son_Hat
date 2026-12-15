@@ -14,8 +14,14 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type { AchievementId } from './achievements';
+import {
+  type DailyBountyState,
+  createFreshDailyBountyState,
+  sanitizeDailyBountyState,
+} from './bounties';
 import { type WeaponLoadout, loadSavedLoadout } from './customization';
 import { OperationType, auth, db, googleProvider, handleFirestoreError } from './firebase';
+import { type SkillId, sanitizeUnlockedSkills } from './skills';
 import {
   type SerializedInventoryState,
   WEAPON_DEFS,
@@ -65,6 +71,8 @@ export interface PlayerProfileData {
   completedLevels: string[];
   loadout: WeaponLoadout;
   savedInventory: SerializedInventoryState;
+  dailyBounties: DailyBountyState;
+  unlockedSkills: SkillId[];
 }
 
 export interface CoopRoomData {
@@ -308,6 +316,8 @@ export function createDefaultProfile(user: User): PlayerProfileData {
     completedLevels: [],
     loadout: loadSavedLoadout(),
     savedInventory: createInitialInventoryState(),
+    dailyBounties: createFreshDailyBountyState(),
+    unlockedSkills: [],
   };
 }
 
@@ -361,6 +371,8 @@ export async function loadOrCreatePlayerProfile(user: User): Promise<PlayerProfi
             }
           : loadSavedLoadout(),
         savedInventory: sanitizeInventory(data.savedInventory),
+        dailyBounties: sanitizeDailyBountyState(data.dailyBounties),
+        unlockedSkills: sanitizeUnlockedSkills(data.unlockedSkills),
       };
     }
 
@@ -407,6 +419,8 @@ export async function savePlayerProfileToCloud(profile: PlayerProfileData): Prom
       shieldStyleId: profile.loadout.shieldStyleId,
     },
     savedInventory: safeInv,
+    dailyBounties: sanitizeDailyBountyState(profile.dailyBounties),
+    unlockedSkills: sanitizeUnlockedSkills(profile.unlockedSkills),
     updatedAt: serverTimestamp(),
   };
 

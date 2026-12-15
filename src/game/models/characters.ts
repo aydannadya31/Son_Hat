@@ -2181,4 +2181,241 @@ export function createGroundLootVisual(
   };
 }
 
+export interface TacticalDroneVisual {
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  rotorGroup: THREE.Group;
+  eyeMat: THREE.MeshStandardMaterial;
+  medicRing: THREE.Mesh;
+  updateAnim: (dt: number, time: number, firingFlash: number, medicActive: boolean) => void;
+}
+
+// Composite 9-part procedural 3D Allied Tactical Combat Drone (Skill Tree Branch 2)
+export function createTacticalDroneVisual(
+  track: <T extends { dispose: () => void }>(item: T) => T,
+): TacticalDroneVisual {
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+
+  const chassisMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x263448,
+      roughness: 0.36,
+      metalness: 0.68,
+      envMapIntensity: 1.35,
+    }),
+  );
+  const armorShellMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xdbe7f5,
+      roughness: 0.28,
+      metalness: 0.22,
+      envMapIntensity: 1.25,
+    }),
+  );
+  const trimMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.62,
+      metalness: 0.45,
+    }),
+  );
+  const eyeMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x7dd3fc,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 2.6,
+      roughness: 0.14,
+      metalness: 0.1,
+    }),
+  );
+
+  // 1. Primary hexagonal armored fuselage
+  const coreHull = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(0.36, 0.28, 0.26, 6)),
+    chassisMat,
+  );
+  coreHull.castShadow = true;
+  bodyGroup.add(coreHull);
+
+  // 2. Beveled upper ceramic canopy cap
+  const topCap = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(0.24, 0.34, 0.12, 6)),
+    armorShellMat,
+  );
+  topCap.position.y = 0.16;
+  bodyGroup.add(topCap);
+
+  // 3. Forward optical targeting visor & glowing cyan camera eye (-Z is front)
+  const visorBezel = new THREE.Mesh(track(new THREE.BoxGeometry(0.28, 0.14, 0.14)), trimMat);
+  visorBezel.position.set(0, 0.01, -0.32);
+  bodyGroup.add(visorBezel);
+
+  const eyeLens = new THREE.Mesh(track(new THREE.SphereGeometry(0.085, 14, 10)), eyeMat);
+  eyeLens.position.set(0, 0.01, -0.37);
+  bodyGroup.add(eyeLens);
+
+  // 4 & 5. Twin swept side thruster pods + stabilizer winglets
+  for (const sx of [-1, 1]) {
+    const pod = new THREE.Mesh(track(new THREE.BoxGeometry(0.22, 0.12, 0.46)), armorShellMat);
+    pod.position.set(sx * 0.42, 0.0, 0.04);
+    pod.rotation.z = -sx * 0.14;
+    pod.castShadow = true;
+    bodyGroup.add(pod);
+
+    const wing = new THREE.Mesh(track(new THREE.BoxGeometry(0.32, 0.04, 0.22)), chassisMat);
+    wing.position.set(sx * 0.62, -0.03, 0.08);
+    wing.rotation.z = -sx * 0.22;
+    bodyGroup.add(wing);
+
+    // 6. Underslung twin plasma micro-barrels
+    const barrel = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.032, 0.04, 0.42, 8)).rotateX(Math.PI / 2),
+      trimMat,
+    );
+    barrel.position.set(sx * 0.24, -0.14, -0.2);
+    bodyGroup.add(barrel);
+
+    const muzzleGlow = new THREE.Mesh(track(new THREE.SphereGeometry(0.038, 8, 8)), eyeMat);
+    muzzleGlow.position.set(sx * 0.24, -0.14, -0.41);
+    bodyGroup.add(muzzleGlow);
+  }
+
+  // 7. Tail telemetry fin
+  const tailFin = new THREE.Mesh(track(new THREE.BoxGeometry(0.06, 0.22, 0.26)), armorShellMat);
+  tailFin.position.set(0, 0.14, 0.34);
+  tailFin.rotation.x = -0.35;
+  bodyGroup.add(tailFin);
+
+  // 8. Coaxial rotating top hover-turbine ring & cross blades
+  const rotorGroup = new THREE.Group();
+  rotorGroup.position.y = 0.28;
+  bodyGroup.add(rotorGroup);
+
+  const shroud = new THREE.Mesh(
+    track(new THREE.TorusGeometry(0.42, 0.032, 8, 24)).rotateX(Math.PI / 2),
+    chassisMat,
+  );
+  rotorGroup.add(shroud);
+
+  const bladeMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  const blade1 = new THREE.Mesh(track(new THREE.BoxGeometry(0.76, 0.015, 0.07)), bladeMat);
+  const blade2 = new THREE.Mesh(track(new THREE.BoxGeometry(0.07, 0.015, 0.76)), bladeMat);
+  rotorGroup.add(blade1, blade2);
+
+  // 9. Optional emerald medic-link aura ring underneath when Nano-Repair is unlocked
+  const medicRing = new THREE.Mesh(
+    track(new THREE.RingGeometry(0.32, 0.46, 24)).rotateX(-Math.PI / 2),
+    track(
+      new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    ),
+  );
+  medicRing.position.y = -0.24;
+  medicRing.visible = false;
+  bodyGroup.add(medicRing);
+
+  const droneLight = new THREE.PointLight(0x38bdf8, 2.2, 8, 1.8);
+  droneLight.position.set(0, -0.1, -0.3);
+  bodyGroup.add(droneLight);
+
+  const updateAnim: TacticalDroneVisual['updateAnim'] = (dt, time, firingFlash, medicActive) => {
+    rotorGroup.rotation.y += dt * 18;
+    bodyGroup.position.y = Math.sin(time * 4.4) * 0.14;
+    bodyGroup.rotation.z = Math.sin(time * 2.3) * 0.09;
+    eyeMat.emissiveIntensity = 2.4 + firingFlash * 2.8;
+    medicRing.visible = medicActive;
+    if (medicActive) {
+      medicRing.rotation.z = time * 2.5;
+      const pulse = 0.92 + Math.sin(time * 6) * 0.12;
+      medicRing.scale.setScalar(pulse);
+    }
+  };
+
+  return { root, bodyGroup, rotorGroup, eyeMat, medicRing, updateAnim };
+}
+
+export interface EnergyNovaVisual {
+  group: THREE.Group;
+  ringMesh: THREE.Mesh;
+  domeMesh: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+  domeMat: THREE.MeshBasicMaterial;
+  updateProgress: (progress: number, maxRadius: number) => void;
+}
+
+// Expanding 3D High-Voltage Plasma Shockwave Visual (Skill Tree Branch 1 - Key X)
+export function createEnergyNovaVisual(
+  track: <T extends { dispose: () => void }>(item: T) => T,
+): EnergyNovaVisual {
+  const group = new THREE.Group();
+  group.visible = false;
+
+  const ringMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xfb923c,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  const ringMesh = new THREE.Mesh(
+    track(new THREE.RingGeometry(0.72, 1.0, 44)).rotateX(-Math.PI / 2),
+    ringMat,
+  );
+  ringMesh.position.y = 0.16;
+  group.add(ringMesh);
+
+  const domeMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.45,
+      wireframe: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  const domeMesh = new THREE.Mesh(
+    track(new THREE.SphereGeometry(1.0, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.52)),
+    domeMat,
+  );
+  domeMesh.position.y = 0.08;
+  group.add(domeMesh);
+
+  const updateProgress: EnergyNovaVisual['updateProgress'] = (progress, maxRadius) => {
+    if (progress <= 0 || progress >= 1) {
+      group.visible = false;
+      return;
+    }
+    group.visible = true;
+    const eased = 1 - Math.pow(1 - progress, 2.4);
+    const radius = Math.max(0.5, eased * maxRadius);
+    ringMesh.scale.setScalar(radius);
+    domeMesh.scale.set(radius * 0.72, Math.max(0.4, radius * 0.36), radius * 0.72);
+    ringMat.opacity = (1 - progress) * 0.94;
+    domeMat.opacity = (1 - progress) * 0.48;
+  };
+
+  return { group, ringMesh, domeMesh, ringMat, domeMat, updateProgress };
+}
+
+
 

@@ -16,6 +16,7 @@ import {
   Save,
   ShieldCheck,
   SlidersHorizontal,
+  Target,
   Trash2,
   TrendingUp,
   Trophy,
@@ -25,29 +26,41 @@ import {
   VolumeX,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   ACHIEVEMENTS,
   type AchievementStore,
   type SavedSessionSnapshot,
 } from '../game/achievements';
+import {
+  type DailyBountyState,
+  countClaimableDailyRewards,
+} from '../game/bounties';
 import type { WeaponLoadout } from '../game/customization';
 import type {
   CoopRoomData,
   PlayerProfileData,
   UpgradeKey,
 } from '../game/progression';
+import { SKILL_TREE_NODES, type SkillId } from '../game/skills';
 import type { HudSnapshot, LevelConfig, QualityLevel } from '../game/types';
 import { AchievementsModal } from './AchievementsModal';
 import { ArmoryModal } from './ArmoryModal';
+import { DailyBountiesModal } from './DailyBountiesModal';
 import { MultiplayerLobbyModal } from './MultiplayerLobbyModal';
 import { ProgressionModal } from './ProgressionModal';
+import { SkillTreeModal } from './SkillTreeModal';
 
 interface OverlaysProps {
   hud: HudSnapshot;
   levels: LevelConfig[];
   completedLevels: string[];
   achievementStore: AchievementStore;
+  dailyBounties: DailyBountyState;
+  unlockedSkills: SkillId[];
+  availableCredits: number;
+  totalEarnedXp: number;
   savedSession: SavedSessionSnapshot | null;
   exitPromptMode: boolean;
   webglError: string | null;
@@ -62,7 +75,10 @@ interface OverlaysProps {
   onSignInGoogle: () => void;
   onSignOutGoogle: () => void;
   onUpgradeStat: (key: UpgradeKey, payment: 'skill' | 'credits') => void;
+  onUnlockSkill: (skillId: SkillId) => void;
   onManualCloudSave: () => void;
+  onClaimDailyBounty: (bountyId: string) => void;
+  onClaimDailyBonus: () => void;
   onConnectRoomSocket: (room: CoopRoomData) => void;
   onLaunchCoopMatch: (room: CoopRoomData) => void;
   onDisconnectRoomSocket: () => void;
@@ -84,6 +100,10 @@ export const Overlays: React.FC<OverlaysProps> = ({
   levels,
   completedLevels,
   achievementStore,
+  dailyBounties,
+  unlockedSkills,
+  availableCredits,
+  totalEarnedXp,
   savedSession,
   exitPromptMode,
   webglError,
@@ -98,7 +118,10 @@ export const Overlays: React.FC<OverlaysProps> = ({
   onSignInGoogle,
   onSignOutGoogle,
   onUpgradeStat,
+  onUnlockSkill,
   onManualCloudSave,
+  onClaimDailyBounty,
+  onClaimDailyBonus,
   onConnectRoomSocket,
   onLaunchCoopMatch,
   onDisconnectRoomSocket,
@@ -119,6 +142,10 @@ export const Overlays: React.FC<OverlaysProps> = ({
   const [showAchievements, setShowAchievements] = useState(false);
   const [showProgression, setShowProgression] = useState(false);
   const [showMultiplayer, setShowMultiplayer] = useState(false);
+  const [showBounties, setShowBounties] = useState(false);
+  const [showSkillTree, setShowSkillTree] = useState(false);
+
+  const claimableDailyCount = countClaimableDailyRewards(dailyBounties);
 
   if (webglError) {
     return (
@@ -176,6 +203,35 @@ export const Overlays: React.FC<OverlaysProps> = ({
         onUpgradeStat={onUpgradeStat}
         onManualCloudSave={onManualCloudSave}
         onClose={() => setShowProgression(false)}
+      />
+    );
+  }
+
+  if (showBounties) {
+    return (
+      <DailyBountiesModal
+        bounties={dailyBounties}
+        profile={profile}
+        authLoading={authLoading}
+        onClaimBounty={onClaimDailyBounty}
+        onClaimBonus={onClaimDailyBonus}
+        onSignInGoogle={onSignInGoogle}
+        onClose={() => setShowBounties(false)}
+      />
+    );
+  }
+
+  if (showSkillTree) {
+    return (
+      <SkillTreeModal
+        unlockedSkills={unlockedSkills}
+        availableCredits={availableCredits}
+        totalEarnedXp={totalEarnedXp}
+        profile={profile}
+        authLoading={authLoading}
+        onUnlockSkill={onUnlockSkill}
+        onSignInGoogle={onSignInGoogle}
+        onClose={() => setShowSkillTree(false)}
       />
     );
   }
@@ -441,7 +497,7 @@ export const Overlays: React.FC<OverlaysProps> = ({
             <div><strong className="text-slate-100">Sol Tık / R</strong> · Ateş &amp; Şarjör</div>
             <div><strong className="text-slate-100">Q / Sağ Tık</strong> · Kalkan</div>
             <div><strong className="text-slate-100">Tab / F</strong> · Çanta &amp; Ganimet</div>
-            <div><strong className="text-slate-100">1-2 / 4-8</strong> · Silah &amp; Enerji</div>
+            <div><strong className="text-slate-100">X / C / V</strong> · Yetenekler</div>
             <div><strong className="text-slate-100">Shift / E</strong> · Sıyrıl &amp; Röle</div>
           </div>
 
@@ -497,6 +553,30 @@ export const Overlays: React.FC<OverlaysProps> = ({
             >
               <Users className="w-4 h-4 text-sky-300 shrink-0" />
               4 Kişilik Çok Oyunculu Operasyon (Büyük Labirent)
+            </button>
+
+            {/* Skill Tree & Daily Bounties Row */}
+            <button
+              type="button"
+              onClick={() => setShowSkillTree(true)}
+              className="px-3.5 py-2.5 rounded-lg bg-[#112138] hover:bg-[#172d4c] text-sky-200 border border-sky-400/55 font-display font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Zap className="w-4 h-4 text-sky-300 shrink-0" />
+              <span>Yetenek Ağacı ({unlockedSkills.length}/{SKILL_TREE_NODES.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowBounties(true)}
+              className="px-3.5 py-2.5 rounded-lg bg-[#121e33] hover:bg-[#192945] text-amber-200 border border-amber-400/50 font-display font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Target className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>Günlük Görevler ({dailyBounties.claimedIds.length}/3)</span>
+              {claimableDailyCount > 0 && (
+                <span className="font-mono-num text-[10px] bg-emerald-400 text-slate-950 font-bold px-1.5 py-0.2 rounded">
+                  +{claimableDailyCount}
+                </span>
+              )}
             </button>
 
             {/* Character Progression & Cloud Inventory */}
@@ -630,6 +710,27 @@ export const Overlays: React.FC<OverlaysProps> = ({
             </div>
 
             <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSkillTree(true)}
+                className="py-2 px-2 rounded-lg bg-[#102036] hover:bg-slate-800 text-sky-200 font-semibold text-xs border border-sky-400/50 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Zap className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                <span>Yetenekler ({unlockedSkills.length}/{SKILL_TREE_NODES.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBounties(true)}
+                className="py-2 px-2 rounded-lg bg-[#111e33] hover:bg-slate-800 text-amber-200 font-semibold text-xs border border-amber-400/45 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Target className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>Günlük ({dailyBounties.claimedIds.length}/3)</span>
+                {claimableDailyCount > 0 && (
+                  <span className="font-mono-num text-[10px] bg-emerald-400 text-slate-950 font-bold px-1 rounded">
+                    +{claimableDailyCount}
+                  </span>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setShowProgression(true)}
@@ -794,6 +895,27 @@ export const Overlays: React.FC<OverlaysProps> = ({
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowSkillTree(true)}
+                className="py-2 px-3 rounded-lg bg-[#102036] hover:bg-slate-800 text-sky-200 border border-sky-400/50 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Zap className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                <span>Yetenek Ağacı ({unlockedSkills.length}/{SKILL_TREE_NODES.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBounties(true)}
+                className="py-2 px-3 rounded-lg bg-[#111e33] hover:bg-slate-800 text-amber-200 border border-amber-400/45 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Target className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>Günlük ({dailyBounties.claimedIds.length}/3)</span>
+                {claimableDailyCount > 0 && (
+                  <span className="font-mono-num text-[10px] bg-emerald-400 text-slate-950 font-bold px-1 rounded">
+                    +{claimableDailyCount}
+                  </span>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setShowProgression(true)}

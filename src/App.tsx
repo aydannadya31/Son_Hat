@@ -15,6 +15,18 @@ import {
   loadSavedSession,
   saveAchievementStore,
 } from './game/achievements';
+import {
+  DAILY_COMPLETION_BONUS,
+  type DailyBountyState,
+  applyEventToDailyBounties,
+  countClaimableDailyRewards,
+  getDailyBountiesForDate,
+  getTodayDateKey,
+  loadLocalDailyBounties,
+  mergeDailyBountyStates,
+  sanitizeDailyBountyState,
+  saveLocalDailyBounties,
+} from './game/bounties';
 import { MISSION_CONFIG } from './game/config';
 import { type WeaponLoadout, loadSavedLoadout } from './game/customization';
 import { type GameAchievementEvent, Sector07Engine } from './game/engine';
@@ -35,11 +47,21 @@ import {
   computeUpgradeBonuses,
   finishCoopRoomMatch,
   getUpgradeCreditCost,
+  getXpForNextLevel,
   loadOrCreatePlayerProfile,
   savePlayerProfileToCloud,
   signInWithGoogleAccount,
   signOutGoogleAccount,
 } from './game/progression';
+import {
+  SKILL_TREE_NODES,
+  type SkillId,
+  computeCumulativeEarnedXp,
+  createDefaultAbilitiesHud,
+  loadLocalUnlockedSkills,
+  sanitizeUnlockedSkills,
+  saveLocalUnlockedSkills,
+} from './game/skills';
 import type { HudSnapshot, QualityLevel } from './game/types';
 
 interface ToastData {
@@ -48,9 +70,37 @@ interface ToastData {
   detail: string;
 }
 
+interface GuestWallet {
+  credits: number;
+  xp: number;
+}
+
 const STORAGE_KEY = 'sonhat_completed_levels_v1';
+const GUEST_WALLET_KEY = 'sonhat_guest_wallet_v1';
 const FIRST_LEVEL = LEVELS[0];
 const INIT_INV = createInitialInventoryState();
+
+function loadGuestWallet(): GuestWallet {
+  try {
+    const raw = window.localStorage.getItem(GUEST_WALLET_KEY);
+    if (!raw) return { credits: 180, xp: 150 };
+    const parsed = JSON.parse(raw) as Partial<GuestWallet>;
+    return {
+      credits: typeof parsed.credits === 'number' && Number.isFinite(parsed.credits) ? Math.max(0, Math.floor(parsed.credits)) : 180,
+      xp: typeof parsed.xp === 'number' && Number.isFinite(parsed.xp) ? Math.max(0, Math.floor(parsed.xp)) : 150,
+    };
+  } catch {
+    return { credits: 180, xp: 150 };
+  }
+}
+
+function saveGuestWallet(wallet: GuestWallet): void {
+  try {
+    window.localStorage.setItem(GUEST_WALLET_KEY, JSON.stringify(wallet));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const INITIAL_HUD: HudSnapshot = {
   levelId: FIRST_LEVEL.id,
@@ -157,6 +207,7 @@ const INITIAL_HUD: HudSnapshot = {
       maxZ: c.maxZ,
     })),
   },
+  abilities: createDefaultAbilitiesHud(),
 };
 
 function loadCompletedLevels(): string[] {
@@ -179,6 +230,13 @@ export default function App() {
   const [achievementStore, setAchievementStore] = useState<AchievementStore>(() =>
     loadAchievementStore(),
   );
+  const [dailyBounties, setDailyBounties] = useState<DailyBountyState>(() =>
+    loadLocalDailyBounties(),
+  );
+  const [unlockedSkills, setUnlockedSkills] = useState<SkillId[]>(() =>
+    loadLocalUnlockedSkills(),
+  );
+  const [guestWallet, setGuestWallet] = useState<GuestWallet>(() => loadGuestWallet());
   const [savedSession, setSavedSession] = useState<SavedSessionSnapshot | null>(() =>
     loadSavedSession(),
   );
@@ -196,6 +254,15 @@ export default function App() {
 
   const profileRef = useRef<PlayerProfileData | null>(null);
   profileRef.current = profile;
+
+  const dailyBountiesRef = useRef<DailyBountyState>(dailyBounties);
+  dailyBountiesRef.current = dailyBounties;
+
+  const unlockedSkillsRef = useRef<SkillId[]>(unlockedSkills);
+  unlockedSkillsRef.current = unlockedSkills;
+
+  const guestWalletRef = useRef<GuestWallet>(guestWallet);
+  guestWalletRef.current = guestWallet;
 
   const activeRoomRef = useRef<CoopRoomData | null>(null);
   activeRoomRef.current = activeRoom;
@@ -238,6 +305,8 @@ export default function App() {
       const toPersist: PlayerProfileData = {
         ...latest,
         savedInventory: syncedInv,
+        dailyBounties: sanitizeDailyBountyState(dailyBountiesRef.current),
+        unlockedSkills: sanitizeUnlockedSkills(unlockedSkillsRef.current),
       };
       setCloudSaving(true);
       try {
@@ -282,7 +351,28 @@ export default function App() {
       setAuthLoading(true);
       try {
         const loaded = await loadOrCreatePlayerProfile(firebaseUser);
-        setProfile(loaded);
+        const mergedBounties = mergeDailyBountyStates(
+          dailyBountiesRef.current,
+          loaded.dailyBounties,
+        );
+        dailyBountiesRef.current = mergedBounties;
+        setDailyBounties(mergedBounties);
+        saveLocalDailyBounties(mergedBounties);
+
+        const mergedSkills = sanitizeUnlockedSkills([
+          ...unlockedSkillsRef.current,
+          ...(loaded.unlockedSkills || []),
+        ]);
+        unlockedSkillsRef.current = mergedSkills;
+        setUnlockedSkills(mergedSkills);
+        saveLocalUnlockedSkills(mergedSkills);
+
+        const syncedLoaded: PlayerProfileData = {
+          ...loaded,
+          dailyBounties: mergedBounties,
+          unlockedSkills: mergedSkills,
+        };
+        setProfile(syncedLoaded);
 
         // Merge cloud achievements and completed levels with local cache
         setCompletedLevels((prev) => {
@@ -323,9 +413,10 @@ export default function App() {
           return mergedStore;
         });
 
-        // Apply saved cloud upgrades, weapon loadout, and persisted PUBG inventory into 3D engine
+        // Apply saved cloud upgrades, unlocked skills, weapon loadout, and persisted PUBG inventory into 3D engine
         if (engineRef.current) {
           engineRef.current.setUpgradeBonuses(computeUpgradeBonuses(loaded.upgrades));
+          engineRef.current.setUnlockedSkills(mergedSkills);
           engineRef.current.setWeaponLoadout(loaded.loadout);
           engineRef.current.applyCloudInventory(loaded.savedInventory);
         }
@@ -389,30 +480,65 @@ export default function App() {
         });
       }
 
-      // 2. Update Google Cloud Operative Progression & Inventory
-      const currentProfile = profileRef.current;
-      if (!currentProfile) return;
+      // 1b. Update Daily Bounties progress (for both signed-in and guest players)
+      const bountyResult = applyEventToDailyBounties(dailyBountiesRef.current, event);
+      if (bountyResult.changed) {
+        dailyBountiesRef.current = bountyResult.next;
+        setDailyBounties(bountyResult.next);
+        saveLocalDailyBounties(bountyResult.next);
+        if (bountyResult.newlyCompleted.length > 0) {
+          engineRef.current?.playAchievementSound();
+          for (const def of bountyResult.newlyCompleted) {
+            pushToast({
+              badge: 'Günlük Görev Tamamlandı',
+              title: def.title,
+              detail: `+${def.rewardCredits} Kredi · +${def.rewardXp} TP ödülünü al`,
+            });
+          }
+        }
+      }
 
+      // 2. Update Operative Progression, Credits & XP (Google Cloud or Guest Wallet)
       const mult = 'difficultyMult' in event && event.difficultyMult ? event.difficultyMult : 1;
       let xpGain = 0;
       let creditGain = 0;
-      const nextStats = { ...currentProfile.stats };
-      const nextCompleted = [...currentProfile.completedLevels];
 
       if (event.type === 'kill') {
         xpGain = Math.round(18 * mult);
         creditGain = Math.round(12 * mult);
-        nextStats.totalKills += 1;
       } else if (event.type === 'stage_clear') {
         xpGain = Math.round(55 * mult);
         creditGain = Math.round(40 * mult);
       } else if (event.type === 'boss_defeat') {
         xpGain = Math.round(220 * mult);
         creditGain = Math.round(180 * mult);
-        nextStats.bossesDefeated += 1;
       } else if (event.type === 'level_complete') {
         xpGain = Math.round(180 * mult);
         creditGain = Math.round(150 * mult);
+      }
+
+      const currentProfile = profileRef.current;
+      if (!currentProfile) {
+        if (xpGain > 0 || creditGain > 0) {
+          const nextGuest: GuestWallet = {
+            credits: guestWalletRef.current.credits + creditGain,
+            xp: guestWalletRef.current.xp + xpGain,
+          };
+          guestWalletRef.current = nextGuest;
+          setGuestWallet(nextGuest);
+          saveGuestWallet(nextGuest);
+        }
+        return;
+      }
+
+      const nextStats = { ...currentProfile.stats };
+      const nextCompleted = [...currentProfile.completedLevels];
+
+      if (event.type === 'kill') {
+        nextStats.totalKills += 1;
+      } else if (event.type === 'boss_defeat') {
+        nextStats.bossesDefeated += 1;
+      } else if (event.type === 'level_complete') {
         nextStats.missionsCompleted += 1;
         if (event.flawless) nextStats.flawlessClears += 1;
         if (!nextCompleted.includes(event.levelId)) {
@@ -442,6 +568,8 @@ export default function App() {
         completedLevels: nextCompleted,
         unlockedAchievements: loadAchievementStore().unlockedIds,
         savedInventory: exportedInv,
+        dailyBounties: dailyBountiesRef.current,
+        unlockedSkills: unlockedSkillsRef.current,
       };
 
       profileRef.current = updatedProfile;
@@ -480,6 +608,7 @@ export default function App() {
     });
     engineRef.current = engine;
     engine.setAchievementPerks(computeAchievementPerks(loadAchievementStore().unlockedIds));
+    engine.setUnlockedSkills(unlockedSkillsRef.current);
 
     if (profileRef.current) {
       engine.setUpgradeBonuses(computeUpgradeBonuses(profileRef.current.upgrades));
@@ -525,6 +654,10 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setAchievementPerks(computeAchievementPerks(achievementStore.unlockedIds));
   }, [achievementStore.unlockedIds]);
+
+  useEffect(() => {
+    engineRef.current?.setUnlockedSkills(unlockedSkills);
+  }, [unlockedSkills]);
 
   useEffect(() => {
     if (hud.phase !== 'VICTORY') return;
@@ -596,11 +729,208 @@ export default function App() {
     [scheduleCloudSave],
   );
 
+  const handleUnlockSkill = useCallback(
+    (skillId: SkillId) => {
+      const node = SKILL_TREE_NODES.find((n) => n.id === skillId);
+      if (!node) return;
+      const curSkills = unlockedSkillsRef.current;
+      if (curSkills.includes(node.id)) return;
+      if (node.requires && !curSkills.includes(node.requires)) return;
+
+      const curProfile = profileRef.current;
+      if (curProfile) {
+        const earnedXp = computeCumulativeEarnedXp(
+          curProfile.level,
+          curProfile.xp,
+          getXpForNextLevel,
+        );
+        if (curProfile.credits < node.creditCost || earnedXp < node.xpCost) return;
+
+        const nextSkills = sanitizeUnlockedSkills([...curSkills, node.id]);
+        unlockedSkillsRef.current = nextSkills;
+        setUnlockedSkills(nextSkills);
+        saveLocalUnlockedSkills(nextSkills);
+        engineRef.current?.setUnlockedSkills(nextSkills);
+        engineRef.current?.playAchievementSound();
+
+        const updated: PlayerProfileData = {
+          ...curProfile,
+          credits: curProfile.credits - node.creditCost,
+          unlockedSkills: nextSkills,
+          savedInventory: engineRef.current?.exportInventoryState() || curProfile.savedInventory,
+        };
+        profileRef.current = updated;
+        setProfile(updated);
+        scheduleCloudSave(updated, true);
+
+        pushToast({
+          badge: 'Yetenek Açıldı',
+          title: node.title,
+          detail: node.hotkey
+            ? `Savaşta [${node.hotkey}] tuşuyla hemen kullanabilirsin`
+            : 'Pasif protokol operatife kalıcı olarak eklendi',
+        });
+      } else {
+        const wallet = guestWalletRef.current;
+        if (wallet.credits < node.creditCost || wallet.xp < node.xpCost) return;
+
+        const nextSkills = sanitizeUnlockedSkills([...curSkills, node.id]);
+        unlockedSkillsRef.current = nextSkills;
+        setUnlockedSkills(nextSkills);
+        saveLocalUnlockedSkills(nextSkills);
+        engineRef.current?.setUnlockedSkills(nextSkills);
+        engineRef.current?.playAchievementSound();
+
+        const nextWallet: GuestWallet = {
+          credits: wallet.credits - node.creditCost,
+          xp: wallet.xp,
+        };
+        guestWalletRef.current = nextWallet;
+        setGuestWallet(nextWallet);
+        saveGuestWallet(nextWallet);
+
+        pushToast({
+          badge: 'Yetenek Açıldı',
+          title: node.title,
+          detail: node.hotkey
+            ? `Savaşta [${node.hotkey}] tuşuyla hemen kullanabilirsin`
+            : 'Pasif protokol aktif edildi',
+        });
+      }
+    },
+    [pushToast, scheduleCloudSave],
+  );
+
   const handleManualCloudSave = useCallback(() => {
     const cur = profileRef.current;
     if (!cur) return;
     scheduleCloudSave(cur, true);
   }, [scheduleCloudSave]);
+
+  // Daily Bounties Claim Handlers
+  const handleClaimDailyBounty = useCallback(
+    (bountyId: string) => {
+      const todayKey = getTodayDateKey();
+      const safe = sanitizeDailyBountyState(dailyBountiesRef.current, todayKey);
+      const activeDefs = getDailyBountiesForDate(todayKey);
+      const def = activeDefs.find((b) => b.id === bountyId);
+      if (!def) return;
+      if ((safe.progress[def.id] || 0) < def.target) return;
+      if (safe.claimedIds.includes(def.id)) return;
+
+      const nextBounties: DailyBountyState = {
+        ...safe,
+        claimedIds: [...safe.claimedIds, def.id],
+      };
+      dailyBountiesRef.current = nextBounties;
+      setDailyBounties(nextBounties);
+      saveLocalDailyBounties(nextBounties);
+      engineRef.current?.playAchievementSound();
+
+      const cur = profileRef.current;
+      if (cur) {
+        const { next: rewarded, leveledUp } = applyXpAndCredits(
+          cur,
+          def.rewardXp,
+          def.rewardCredits,
+        );
+        const updated: PlayerProfileData = {
+          ...rewarded,
+          dailyBounties: nextBounties,
+          savedInventory: engineRef.current?.exportInventoryState() || cur.savedInventory,
+        };
+        profileRef.current = updated;
+        setProfile(updated);
+        scheduleCloudSave(updated, true);
+
+        pushToast({
+          badge: 'Günlük Ödül Alındı',
+          title: def.title,
+          detail: `+${def.rewardCredits} Kredi ve +${def.rewardXp} TP hesabına eklendi`,
+        });
+        if (leveledUp) {
+          pushToast({
+            badge: 'Seviye Atlandı',
+            title: `Operatif Seviye ${updated.level}`,
+            detail: '+1 Yetenek Puanı ve +50 Kredi kazanıldı',
+          });
+        }
+      } else {
+        const nextWallet: GuestWallet = {
+          credits: guestWalletRef.current.credits + def.rewardCredits,
+          xp: guestWalletRef.current.xp + def.rewardXp,
+        };
+        guestWalletRef.current = nextWallet;
+        setGuestWallet(nextWallet);
+        saveGuestWallet(nextWallet);
+        pushToast({
+          badge: 'Günlük Ödül Alındı',
+          title: def.title,
+          detail: `+${def.rewardCredits} Kredi ve +${def.rewardXp} TP yerel bakiyene eklendi`,
+        });
+      }
+    },
+    [pushToast, scheduleCloudSave],
+  );
+
+  const handleClaimDailyBonus = useCallback(() => {
+    const todayKey = getTodayDateKey();
+    const safe = sanitizeDailyBountyState(dailyBountiesRef.current, todayKey);
+    const activeDefs = getDailyBountiesForDate(todayKey);
+    if (safe.bonusClaimed || safe.claimedIds.length < activeDefs.length) return;
+
+    const nextBounties: DailyBountyState = {
+      ...safe,
+      bonusClaimed: true,
+    };
+    dailyBountiesRef.current = nextBounties;
+    setDailyBounties(nextBounties);
+    saveLocalDailyBounties(nextBounties);
+    engineRef.current?.playAchievementSound();
+
+    const cur = profileRef.current;
+    if (cur) {
+      const { next: rewarded, leveledUp } = applyXpAndCredits(
+        cur,
+        DAILY_COMPLETION_BONUS.xp,
+        DAILY_COMPLETION_BONUS.credits,
+      );
+      const updated: PlayerProfileData = {
+        ...rewarded,
+        dailyBounties: nextBounties,
+        savedInventory: engineRef.current?.exportInventoryState() || cur.savedInventory,
+      };
+      profileRef.current = updated;
+      setProfile(updated);
+      scheduleCloudSave(updated, true);
+
+      pushToast({
+        badge: 'Günlük Seri Ödülü',
+        title: DAILY_COMPLETION_BONUS.title,
+        detail: `+${DAILY_COMPLETION_BONUS.credits} Kredi ve +${DAILY_COMPLETION_BONUS.xp} TP eklendi`,
+      });
+      if (leveledUp) {
+        pushToast({
+          badge: 'Seviye Atlandı',
+          title: `Operatif Seviye ${updated.level}`,
+          detail: '+1 Yetenek Puanı ve +50 Kredi kazanıldı',
+        });
+      }
+    } else {
+      const nextWallet: GuestWallet = {
+        credits: guestWalletRef.current.credits + DAILY_COMPLETION_BONUS.credits,
+        xp: guestWalletRef.current.xp + DAILY_COMPLETION_BONUS.xp,
+      };
+      guestWalletRef.current = nextWallet;
+      setGuestWallet(nextWallet);
+      saveGuestWallet(nextWallet);
+      pushToast({
+        badge: 'Günlük Seri Ödülü',
+        title: DAILY_COMPLETION_BONUS.title,
+        detail: `+${DAILY_COMPLETION_BONUS.credits} Kredi ve +${DAILY_COMPLETION_BONUS.xp} TP eklendi`,
+      });
+    }
+  }, [pushToast, scheduleCloudSave]);
 
   // 4-Player Co-op Handlers
   const handleConnectRoomSocket = useCallback((room: CoopRoomData) => {
@@ -802,6 +1132,23 @@ export default function App() {
     engineRef.current?.useQuickConsumable(kind);
   }, []);
 
+  const handleTriggerNova = useCallback(() => {
+    engineRef.current?.triggerEnergyNova();
+  }, []);
+
+  const handleTriggerDrone = useCallback(() => {
+    engineRef.current?.triggerTacticalDrone();
+  }, []);
+
+  const handleTriggerOverdrive = useCallback(() => {
+    engineRef.current?.triggerOverdrive();
+  }, []);
+
+  const availableCredits = profile ? profile.credits : guestWallet.credits;
+  const totalEarnedXp = profile
+    ? computeCumulativeEarnedXp(profile.level, profile.xp, getXpForNextLevel)
+    : guestWallet.xp;
+
   const isActivePlay =
     hud.phase === 'WAVE1_DEFEND_A' ||
     hud.phase === 'TRANSPORT_TO_B' ||
@@ -821,6 +1168,7 @@ export default function App() {
       {isActivePlay && !hud.paused && !webglError && (
         <GameHUD
           hud={hud}
+          claimableBountiesCount={countClaimableDailyRewards(dailyBounties)}
           onPause={handlePause}
           onRequestMainMenu={handleRequestMainMenu}
           onToggleMute={handleToggleMute}
@@ -830,6 +1178,9 @@ export default function App() {
           onSwitchWeaponSlot={handleSwitchWeaponSlot}
           onReload={handleReload}
           onQuickConsumable={handleQuickConsumable}
+          onTriggerNova={handleTriggerNova}
+          onTriggerDrone={handleTriggerDrone}
+          onTriggerOverdrive={handleTriggerOverdrive}
         />
       )}
 
@@ -846,6 +1197,9 @@ export default function App() {
           onPickupLoot={handlePickupNearestLoot}
           onReload={handleReload}
           onSwitchWeapon={handleCycleWeapon}
+          onTriggerNova={handleTriggerNova}
+          onTriggerDrone={handleTriggerDrone}
+          onTriggerOverdrive={handleTriggerOverdrive}
         />
       )}
 
@@ -866,6 +1220,10 @@ export default function App() {
         levels={LEVELS}
         completedLevels={completedLevels}
         achievementStore={achievementStore}
+        dailyBounties={dailyBounties}
+        unlockedSkills={unlockedSkills}
+        availableCredits={availableCredits}
+        totalEarnedXp={totalEarnedXp}
         savedSession={savedSession}
         exitPromptMode={exitPromptMode}
         webglError={webglError}
@@ -880,7 +1238,10 @@ export default function App() {
         onSignInGoogle={handleSignInGoogle}
         onSignOutGoogle={handleSignOutGoogle}
         onUpgradeStat={handleUpgradeStat}
+        onUnlockSkill={handleUnlockSkill}
         onManualCloudSave={handleManualCloudSave}
+        onClaimDailyBounty={handleClaimDailyBounty}
+        onClaimDailyBonus={handleClaimDailyBonus}
         onConnectRoomSocket={handleConnectRoomSocket}
         onLaunchCoopMatch={handleLaunchCoopMatch}
         onDisconnectRoomSocket={handleDisconnectRoomSocket}

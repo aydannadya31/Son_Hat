@@ -1236,6 +1236,122 @@ export class SoundEngine {
     });
   }
 
+  public playEnergyNova(): void {
+    const audio = this.ready();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    // Deep sub-bass plasma detonation drop
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(160, now);
+    sub.frequency.exponentialRampToValueAtTime(34, now + 0.55);
+    subGain.gain.setValueAtTime(0.32, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+    sub.connect(subGain);
+    subGain.connect(out);
+    sub.start(now);
+    sub.stop(now + 0.62);
+
+    // High-voltage electric shockwave sweep
+    const zap = ctx.createOscillator();
+    const zapFilter = ctx.createBiquadFilter();
+    const zapGain = ctx.createGain();
+    zap.type = 'sawtooth';
+    zap.frequency.setValueAtTime(920, now);
+    zap.frequency.exponentialRampToValueAtTime(140, now + 0.42);
+    zapFilter.type = 'bandpass';
+    zapFilter.frequency.setValueAtTime(2200, now);
+    zapFilter.frequency.exponentialRampToValueAtTime(360, now + 0.42);
+    zapFilter.Q.value = 3.2;
+    zapGain.gain.setValueAtTime(0.18, now);
+    zapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    zap.connect(zapFilter);
+    zapFilter.connect(zapGain);
+    zapGain.connect(out);
+    zap.start(now);
+    zap.stop(now + 0.47);
+
+    // Filtered noise pressure wave
+    const noise = this.createNoiseSource(ctx, 'pink');
+    const nFilt = ctx.createBiquadFilter();
+    const nGain = ctx.createGain();
+    nFilt.type = 'lowpass';
+    nFilt.frequency.setValueAtTime(3400, now);
+    nFilt.frequency.exponentialRampToValueAtTime(220, now + 0.5);
+    nGain.gain.setValueAtTime(0.22, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+    noise.connect(nFilt);
+    nFilt.connect(nGain);
+    nGain.connect(out);
+    noise.start(now, Math.random());
+    noise.stop(now + 0.55);
+  }
+
+  public playDroneDeploy(): void {
+    const audio = this.ready();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    // Coaxial turbine spin-up
+    const rotor = ctx.createOscillator();
+    const rGain = ctx.createGain();
+    rotor.type = 'triangle';
+    rotor.frequency.setValueAtTime(140, now);
+    rotor.frequency.exponentialRampToValueAtTime(520, now + 0.34);
+    rGain.gain.setValueAtTime(0.08, now);
+    rGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    rotor.connect(rGain);
+    rGain.connect(out);
+    rotor.start(now);
+    rotor.stop(now + 0.4);
+
+    // Autonomous telemetry lock triad
+    [587.33, 880, 1174.66].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      const t = now + 0.06 + idx * 0.07;
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.09, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.2);
+    });
+  }
+
+  public playOverdriveActivate(): void {
+    const audio = this.ready();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    // Rising reactor power surge
+    const surge = ctx.createOscillator();
+    const sGain = ctx.createGain();
+    surge.type = 'sawtooth';
+    surge.frequency.setValueAtTime(196, now);
+    surge.frequency.exponentialRampToValueAtTime(784, now + 0.36);
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.setValueAtTime(600, now);
+    filt.frequency.exponentialRampToValueAtTime(3800, now + 0.36);
+    sGain.gain.setValueAtTime(0.14, now);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    surge.connect(filt);
+    filt.connect(sGain);
+    sGain.connect(out);
+    surge.start(now);
+    surge.stop(now + 0.44);
+
+    this.triggerMechanicalClick(ctx, out, now + 0.32, 2600, 0.12);
+  }
+
   public dispose(): void {
     this.stopAllLoops();
     if (this.ctx) {

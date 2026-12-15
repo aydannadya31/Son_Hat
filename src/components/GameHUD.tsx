@@ -2,11 +2,13 @@ import React from 'react';
 import {
   Backpack,
   Flame,
+  Gauge,
   HardHat,
   Heart,
   Home,
   Package,
   Pause,
+  Radar,
   Radio,
   RotateCw,
   Shield,
@@ -30,6 +32,7 @@ import { MinimapRadar } from './MinimapRadar';
 
 interface GameHUDProps {
   hud: HudSnapshot;
+  claimableBountiesCount?: number;
   onPause: () => void;
   onRequestMainMenu: () => void;
   onToggleMute: () => void;
@@ -39,12 +42,16 @@ interface GameHUDProps {
   onSwitchWeaponSlot: (slot: 0 | 1) => void;
   onReload: () => void;
   onQuickConsumable: (kind: ConsumableKind) => void;
+  onTriggerNova: () => void;
+  onTriggerDrone: () => void;
+  onTriggerOverdrive: () => void;
 }
 
 const SQUAD_COLORS = ['#38bdf8', '#34d399', '#fbbf24', '#f472b6'];
 
 export const GameHUD: React.FC<GameHUDProps> = ({
   hud,
+  claimableBountiesCount = 0,
   onPause,
   onRequestMainMenu,
   onToggleMute,
@@ -54,6 +61,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onSwitchWeaponSlot,
   onReload,
   onQuickConsumable,
+  onTriggerNova,
+  onTriggerDrone,
+  onTriggerOverdrive,
 }) => {
   const playerPct = Math.max(0, Math.min(100, Math.round((hud.playerHp / hud.playerMaxHp) * 100)));
   const shieldPct = Math.max(
@@ -173,6 +183,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300 mt-1.5 pt-1 border-t border-slate-700/60">
                 <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                 <span>Can &amp; Güç Noktası Aktif ({hud.activeStationsCount})</span>
+              </div>
+            )}
+
+            {claimableBountiesCount > 0 && (
+              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-300 mt-1.5 pt-1 border-t border-slate-700/60">
+                <span>Günlük Görev Ödülü Hazır</span>
+                <span className="font-mono-num bg-emerald-400 text-slate-950 font-bold px-1.5 py-0.2 rounded">
+                  +{claimableBountiesCount}
+                </span>
               </div>
             )}
           </div>
@@ -443,12 +462,116 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         </div>
 
-        {/* Bottom-Center: PUBG-Style Vitals Cluster (Energy Boost + HP + Shield + Armor Icons) */}
+        {/* Bottom-Center: Active Skill Abilities (X/C/V) + PUBG-Style Vitals Cluster */}
         <div
-          className={`hidden md:block bg-[#0e1624]/90 border border-slate-400/25 rounded-lg px-4 py-2.5 w-[360px] space-y-2 ${
+          className={`hidden md:flex flex-col items-center gap-2 ${
             hud.isTouchDevice ? 'mb-36' : ''
           }`}
         >
+          {/* Active Skill Tree Abilities Strip */}
+          {(hud.abilities.nova.unlocked ||
+            hud.abilities.drone.unlocked ||
+            hud.abilities.overdrive.unlocked) && (
+            <div className="pointer-events-auto flex items-center gap-2">
+              {[
+                {
+                  slot: hud.abilities.nova,
+                  onClick: onTriggerNova,
+                  Icon: Flame,
+                  accent: '#f97316',
+                  borderReady: 'border-orange-400/65 hover:border-orange-300',
+                  barBg: 'bg-orange-400',
+                },
+                {
+                  slot: hud.abilities.drone,
+                  onClick: onTriggerDrone,
+                  Icon: Radar,
+                  accent: '#38bdf8',
+                  borderReady: 'border-sky-400/65 hover:border-sky-300',
+                  barBg: 'bg-sky-400',
+                },
+                {
+                  slot: hud.abilities.overdrive,
+                  onClick: onTriggerOverdrive,
+                  Icon: Gauge,
+                  accent: '#34d399',
+                  borderReady: 'border-emerald-400/65 hover:border-emerald-300',
+                  barBg: 'bg-emerald-400',
+                },
+              ]
+                .filter((item) => item.slot.unlocked)
+                .map(({ slot, onClick, Icon, accent, borderReady, barBg }) => {
+                  const isActive = slot.activeRemaining > 0;
+                  const onCooldown = !isActive && slot.cooldownRemaining > 0;
+                  const isReady = !isActive && !onCooldown;
+                  const pct = isActive
+                    ? Math.round((slot.activeRemaining / Math.max(0.1, slot.activeTotal)) * 100)
+                    : onCooldown
+                      ? Math.round(
+                          (1 - slot.cooldownRemaining / Math.max(0.1, slot.cooldownTotal)) * 100,
+                        )
+                      : 100;
+
+                  return (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      disabled={!isReady}
+                      onClick={onClick}
+                      title={`${slot.label} [${slot.hotkey}]`}
+                      className={`w-[114px] rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                        isActive
+                          ? 'bg-[#13263d]/95 border-white'
+                          : isReady
+                            ? `bg-[#0e1624]/92 ${borderReady} cursor-pointer`
+                            : 'bg-[#0b111d]/86 border-slate-700/80 cursor-default'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono-num">
+                        <span
+                          className="font-bold px-1 rounded text-slate-950"
+                          style={{ backgroundColor: isReady || isActive ? accent : '#475569' }}
+                        >
+                          {slot.hotkey}
+                        </span>
+                        <Icon
+                          className="w-3.5 h-3.5"
+                          style={{ color: isReady || isActive ? accent : '#64748b' }}
+                        />
+                        <span
+                          className={`font-bold ${
+                            isActive
+                              ? 'text-white'
+                              : isReady
+                                ? 'text-slate-100'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {isActive
+                            ? `${slot.activeRemaining.toFixed(1)}s`
+                            : onCooldown
+                              ? `${slot.cooldownRemaining.toFixed(1)}s`
+                              : 'HAZIR'}
+                        </span>
+                      </div>
+                      <div className="text-[10px] font-semibold text-slate-200 truncate mt-1">
+                        {slot.label}
+                      </div>
+                      <div className="w-full h-1 bg-slate-800 rounded-xs overflow-hidden mt-1">
+                        <div
+                          style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
+                          className={`h-full transition-[width] duration-75 ${
+                            isActive || isReady ? barBg : 'bg-slate-500'
+                          }`}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+            </div>
+          )}
+
+          <div className="bg-[#0e1624]/90 border border-slate-400/25 rounded-lg px-4 py-2.5 w-[360px] space-y-2">
           {/* PUBG 4-Segment Energy/Boost Gauge */}
           <div>
             <div className="flex items-center justify-between text-[10px] mb-1">
@@ -545,6 +668,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <Backpack className="w-3 h-3 text-emerald-300" />
               Sv.{inventory.backpack.tier} ({Math.round(inventory.usedWeight)}/{inventory.maxWeight})
             </span>
+          </div>
           </div>
         </div>
 
