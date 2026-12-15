@@ -30,7 +30,12 @@ import {
 import { MISSION_CONFIG } from './game/config';
 import { type WeaponLoadout, loadSavedLoadout } from './game/customization';
 import { type GameAchievementEvent, Sector07Engine } from './game/engine';
-import { auth, testConnection } from './game/firebase';
+import {
+  auth,
+  formatFirebaseAuthError,
+  resolveGoogleRedirectResult,
+  testConnection,
+} from './game/firebase';
 import {
   type ConsumableKind,
   computeAmmoCounts,
@@ -332,9 +337,13 @@ export default function App() {
     }
   }, []);
 
-  // Test Firestore connectivity once & listen for Google Auth state
+  // Test Firestore connectivity once, resolve any OAuth redirect result & listen for Google Auth state
   useEffect(() => {
     void testConnection();
+    void resolveGoogleRedirectResult().catch((err) => {
+      setAuthError(formatFirebaseAuthError(err));
+      setAuthLoading(false);
+    });
 
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
       setUser(firebaseUser);
@@ -678,11 +687,19 @@ export default function App() {
     setAuthError(null);
     setAuthLoading(true);
     try {
-      await signInWithGoogleAccount();
+      const signedInUser = await signInWithGoogleAccount();
+      if (!signedInUser) {
+        // Redirect flow started on GitHub Pages; keep loading state while browser navigates
+        return;
+      }
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google girişi iptal edildi.');
+      setAuthError(formatFirebaseAuthError(err));
       setAuthLoading(false);
     }
+  }, []);
+
+  const handleDismissAuthError = useCallback(() => {
+    setAuthError(null);
   }, []);
 
   const handleSignOutGoogle = useCallback(async () => {
@@ -1233,6 +1250,7 @@ export default function App() {
         cloudSaving={cloudSaving}
         lastSavedText={lastSavedText}
         authError={authError}
+        onDismissAuthError={handleDismissAuthError}
         activeRoom={activeRoom}
         onActiveRoomChange={setActiveRoom}
         onSignInGoogle={handleSignInGoogle}

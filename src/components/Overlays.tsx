@@ -70,6 +70,7 @@ interface OverlaysProps {
   cloudSaving: boolean;
   lastSavedText: string | null;
   authError: string | null;
+  onDismissAuthError?: () => void;
   activeRoom: CoopRoomData | null;
   onActiveRoomChange: (room: CoopRoomData | null) => void;
   onSignInGoogle: () => void;
@@ -113,6 +114,7 @@ export const Overlays: React.FC<OverlaysProps> = ({
   cloudSaving,
   lastSavedText,
   authError,
+  onDismissAuthError,
   activeRoom,
   onActiveRoomChange,
   onSignInGoogle,
@@ -453,6 +455,26 @@ export const Overlays: React.FC<OverlaysProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Google Auth Error Banner on Title Screen (prevents silent sign-in failure) */}
+        {authError && (
+          <div className="max-w-xl bg-[#241118]/95 border border-rose-400/55 rounded-lg px-4 py-2.5 flex items-start justify-between gap-3 text-xs text-rose-100">
+            <div className="flex items-start gap-2 leading-relaxed">
+              <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+              <span>{authError}</span>
+            </div>
+            {onDismissAuthError && (
+              <button
+                type="button"
+                onClick={onDismissAuthError}
+                aria-label="Hata mesajını kapat"
+                className="text-rose-200 hover:text-white p-0.5 shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Bottom-left anchored launch card */}
         <div className="max-w-xl bg-[#0e1624]/92 border border-slate-300/20 rounded-xl p-5 sm:p-6 space-y-4">

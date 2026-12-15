@@ -1,4 +1,4 @@
-import { type User, signInWithPopup, signOut } from 'firebase/auth';
+import { type User, signInWithPopup, signInWithRedirect, signOut } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -20,7 +20,14 @@ import {
   sanitizeDailyBountyState,
 } from './bounties';
 import { type WeaponLoadout, loadSavedLoadout } from './customization';
-import { OperationType, auth, db, googleProvider, handleFirestoreError } from './firebase';
+import {
+  OperationType,
+  auth,
+  db,
+  formatFirebaseAuthError,
+  googleProvider,
+  handleFirestoreError,
+} from './firebase';
 import { type SkillId, sanitizeUnlockedSkills } from './skills';
 import {
   type SerializedInventoryState,
@@ -321,9 +328,40 @@ export function createDefaultProfile(user: User): PlayerProfileData {
   };
 }
 
-export async function signInWithGoogleAccount(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export async function signInWithGoogleAccount(): Promise<User | null> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const isTopLevelWindow =
+      typeof window !== 'undefined' &&
+      (() => {
+        try {
+          return window.top === window.self;
+        } catch {
+          return false;
+        }
+      })();
+
+    // On GitHub Pages (top-level browser tab), fall back to redirect if popup is blocked or unsupported
+    if (
+      isTopLevelWindow &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      try {
+        await signInWithRedirect(auth, googleProvider);
+        return null;
+      } catch (redirectErr) {
+        throw new Error(formatFirebaseAuthError(redirectErr));
+      }
+    }
+    throw new Error(formatFirebaseAuthError(err));
+  }
 }
 
 export async function signOutGoogleAccount(): Promise<void> {

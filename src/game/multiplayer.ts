@@ -114,8 +114,14 @@ export class MultiplayerClient {
 
   private openSocket(): void {
     if (!this.joinParams || this.intentionalClose) return;
+    const configuredWsUrl = (import.meta.env?.VITE_WS_URL as string | undefined)?.trim();
+    if (!configuredWsUrl && window.location.hostname.endsWith('.github.io')) {
+      // Static GitHub Pages has no Node WebSocket backend; Firestore room lobby still works
+      this.callbacks.onConnectionChange?.(false);
+      return;
+    }
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${window.location.host}/ws`;
+    const url = configuredWsUrl || `${protocol}//${window.location.host}/ws`;
 
     try {
       const ws = new WebSocket(url);
