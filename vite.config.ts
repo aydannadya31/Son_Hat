@@ -23,6 +23,8 @@ export default defineConfig(({command}) => {
             return;
           }
           const distDir = path.resolve(__dirname, 'dist');
+          // A local AI Studio reference screenshot is not part of the game.
+          fs.rmSync(path.join(distDir, 'assets/aistudio/image_6df7c7a6.png'), {force: true});
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
